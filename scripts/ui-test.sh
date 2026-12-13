@@ -73,19 +73,20 @@ AMPID=$!
 sleep 1.5
 ctl capture "$ART/ui-start.png"
 # The window's place in a fresh session: the list's first row at y 150,
-# its titles at y 127, End Process at (726, 626).
+# its titles at y 127 (Image Name at x 314, CPU at 552), End Process at
+# (746, 626).
 check "the monitor is running" no "$(ended $AMPID)"
 
 # Clicking a title sorts by it, largest first for numbers.
-click 512 127
+click 552 127
 ctl capture "$ART/ui-sorted-cpu.png"
-click 512 127
-click 330 127
+click 552 127
+click 314 127
 ctl capture "$ART/ui-sorted-name.png"
 
 # End Process asks first; Return answers Yes.
 click 330 150
-click 726 626
+click 746 626
 ctl capture "$ART/ui-confirm.png"
 check "End Process asks before ending" no "$(ended $VICTIM)"
 ctl key Return
@@ -97,7 +98,7 @@ sh -c 'trap "" TERM; exec "$0" 300' "$TMP/!!stubborn" &
 STUBBORN=$!
 sleep 1.5
 click 330 150
-click 726 626
+click 746 626
 ctl key Return
 sleep 1
 check "a process that ignores SIGTERM runs on at first" no "$(ended $STUBBORN)"
@@ -106,7 +107,7 @@ check "and is killed three seconds later" yes "$(ended $STUBBORN)"
 
 # Escape cancels the dialog; the monitor itself is never killed by it.
 click 330 150
-click 726 626
+click 746 626
 ctl key Escape
 sleep 0.3
 check "Escape leaves the process running" no "$(ended $AMPID)"
@@ -125,6 +126,15 @@ ctl key Tab
 ctl mods none
 sleep 0.3
 ctl capture "$ART/ui-ctrl-tab.png"
+# Networking and Disks, and a disk selected to have the graphs alone.
+click 527 97
+sleep 2
+ctl capture "$ART/ui-networking.png"
+click 596 97
+sleep 2
+click 300 566
+sleep 1.2
+ctl capture "$ART/ui-disk-selected.png"
 check "the monitor is still running" no "$(ended $AMPID)"
 # Its own share of the processors over those seconds.
 T=$(awk '{ s = $0; sub(/.*\) /, "", s); split(s, f, " "); print f[12] + f[13] }' "/proc/$AMPID/stat")

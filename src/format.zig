@@ -38,7 +38,77 @@ pub fn percent(v: f32) u32 {
     return if (p == 0 and v > 0.005) 1 else p;
 }
 
+const units = [_][]const u8{ "B", "KB", "MB", "GB", "TB", "PB" };
+
+/// Bytes in the largest unit of 1024 that keeps a figure of 1 or more:
+/// 512 B, 1.5 KB, 2 MB, 932 GB: one decimal below 100, unless it is 0.
+pub fn bytes(buf: []u8, v: f64) []const u8 {
+    var x = @max(0, v);
+    var u: usize = 0;
+    while (x >= 1024 and u + 1 < units.len) : (u += 1) x /= 1024;
+    // Rounding up to the next unit, as 1023.96 KB to 1024.0 KB, is not.
+    if (u + 1 < units.len and @round(x * 10) / 10 >= 1024) {
+        x /= 1024;
+        u += 1;
+    }
+    if (u == 0 or x >= 100 or @round(x * 10) == @round(x) * 10) return std.fmt.bufPrint(buf, "{d:.0} {s}", .{ x, units[u] }) catch "?";
+    return std.fmt.bufPrint(buf, "{d:.1} {s}", .{ x, units[u] }) catch "?";
+}
+
+/// A rate in bytes a second: 1.5 MB/s.
+pub fn rate(buf: []u8, v: f64) []const u8 {
+    var b: [32]u8 = undefined;
+    return std.fmt.bufPrint(buf, "{s}/s", .{bytes(&b, v)}) catch "?";
+}
+
+/// A link's speed from megabits a second: 100 Mbps, 2.5 Gbps.
+pub fn linkSpeed(buf: []u8, mbps: ?u32) []const u8 {
+    const m = mbps orelse return "-";
+    if (m >= 1000) {
+        if (m % 1000 == 0) return std.fmt.bufPrint(buf, "{d} Gbps", .{m / 1000}) catch "?";
+        return std.fmt.bufPrint(buf, "{d:.1} Gbps", .{@as(f64, @floatFromInt(m)) / 1000}) catch "?";
+    }
+    return std.fmt.bufPrint(buf, "{d} Mbps", .{m}) catch "?";
+}
+
+/// The top of a rate graph whose highest sample is `peak` bytes a
+/// second: 1, 2 or 5 tens of a unit of 1024, so the scale reads as a
+/// round figure, at least 1 KB/s.
+pub fn rateScale(peak: f64) f64 {
+    var unit: f64 = 1024;
+    while (peak > unit * 1000 and unit < 1024 * 1024 * 1024 * 1024) unit *= 1024;
+    for ([_]f64{ 1, 2, 5, 10, 20, 50, 100, 200, 500 }) |m| if (peak <= m * unit) return m * unit;
+    return 1024 * unit;
+}
+
 const testing = std.testing;
+
+test "bytes are shown in the largest unit that keeps a figure of one or more" {
+    var buf: [32]u8 = undefined;
+    try testing.expectEqualStrings("0 B", bytes(&buf, 0));
+    try testing.expectEqualStrings("1023 B", bytes(&buf, 1023));
+    try testing.expectEqualStrings("1.5 KB", bytes(&buf, 1536));
+    try testing.expectEqualStrings("1 MB", bytes(&buf, 1024 * 1024 - 20));
+    try testing.expectEqualStrings("932 GB", bytes(&buf, 1000204886016));
+    try testing.expectEqualStrings("99.5 MB", bytes(&buf, 99.5 * 1024 * 1024));
+    try testing.expectEqualStrings("2 MB/s", rate(&buf, 2 * 1024 * 1024));
+}
+
+test "link speeds read in megabits or gigabits" {
+    var buf: [32]u8 = undefined;
+    try testing.expectEqualStrings("-", linkSpeed(&buf, null));
+    try testing.expectEqualStrings("100 Mbps", linkSpeed(&buf, 100));
+    try testing.expectEqualStrings("1 Gbps", linkSpeed(&buf, 1000));
+    try testing.expectEqualStrings("2.5 Gbps", linkSpeed(&buf, 2500));
+}
+
+test "a rate graph's scale is a round figure above its peak" {
+    try testing.expectEqual(@as(f64, 1024), rateScale(0));
+    try testing.expectEqual(@as(f64, 5 * 1024), rateScale(3000));
+    try testing.expectEqual(@as(f64, 500 * 1024), rateScale(300 * 1024));
+    try testing.expectEqual(@as(f64, 1024 * 1024), rateScale(900 * 1024));
+    try testing.expectEqual(@as(f64, 20 * 1024 * 1024), rateScale(12.5 * 1024 * 1024));
+}
 
 test "thousands are grouped by threes from the right" {
     var buf: [32]u8 = undefined;

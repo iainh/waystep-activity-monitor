@@ -216,7 +216,7 @@ pub fn gridColumns(n: i32, w: i32, h: i32) i32 {
 }
 
 /// A titled group frame at `r`; returns the area inside it.
-fn frame(u: *Ui, r: Rect, title: []const u8) Rect {
+pub fn frame(u: *Ui, r: Rect, title: []const u8) Rect {
     u.frameBox(r, title);
     const ft = u.theme.metrics.frame_top;
     return .{ .x = r.x + 8, .y = r.y + ft, .w = r.w - 16, .h = r.h - ft - 8 };

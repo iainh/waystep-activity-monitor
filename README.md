@@ -1,17 +1,24 @@
 # WayStep Activity Monitor
 
 `waystep-activity-monitor` is Windows 2000's Task Manager for WayStep,
-drawn with WayStep's toolkit in the same look as the control centre.
+with the Networking tab and User Name column Windows XP added and a
+Disks tab, drawn with WayStep's toolkit in the same look as the control
+centre.
 
 | Tab | What it shows |
 | --- | --- |
 | Applications | The windows open on the desktop, through wlr-foreign-toplevel-management. End Task closes one, Switch To (or a double click) brings it forward, and New Task starts a command with the shell. |
-| Processes | Every process with its name, PID, share of all the processors, processor time and memory. Click a title to sort by it, again to reverse; drag the edge between titles to resize a column. End Process (or Delete) asks first, sends SIGTERM, and SIGKILL if the process has not ended three seconds later. |
+| Processes | Every process with its name, user, PID, share of all the processors, processor time and memory. Click a title to sort by it, again to reverse; drag the edge between titles to resize a column. End Process (or Delete) asks first, sends SIGTERM, and SIGKILL if the process has not ended three seconds later. |
 | Performance | The processors' use now and over time, memory's, and the totals, physical memory, commit charge and kernel memory in KiB. Kernel times adds the kernel's share as a red line; One graph per CPU shows each processor's. Update speed samples every half second, second or four seconds, or pauses. |
+| Networking | A graph of each adapter's bytes received and sent, scaled to a round figure above what it carried, over a table of the adapters with their use of the link, link speed, rates and state. The loopback adapter is left out. |
+| Disks | A graph of each disk's active time over a table of the disks with their model, active time, read and write rates and capacity. Partitions, loop devices, RAM disks and drives without media are left out. |
 
+On Networking and Disks the first three devices have graphs; selecting
+one in the table gives it the graphs alone, and Escape gives them back.
 A status bar shows the number of processes and the processor and memory
 use. Ctrl+Tab and Ctrl+Shift+Tab change tabs, and F5 samples at once.
-`--tab applications|processes|performance` opens on a tab.
+`--tab applications|processes|performance|networking|disks` opens on a
+tab.
 
 The figures come from `/proc`, read with Linux's meanings: processor use
 counts waiting for the disk as idle, as Windows does; memory in use is
@@ -19,7 +26,13 @@ counts waiting for the disk as idle, as Windows does; memory in use is
 paged kernel memory is reclaimable slab, and nonpaged the rest of the
 slab, kernel stacks and page tables. Handles are the files open on the
 whole machine. A process's name is the kernel's, completed from its
-command line when the kernel cut it at 15 bytes. The System Idle Process
+command line when the kernel cut it at 15 bytes, and follows it when it
+runs another program. Its user is the owner of its `/proc` directory,
+which follows its effective user, looked at again every eight samples.
+An adapter's utilization is the bytes it received and sent against its
+link speed, shown only when the driver gives a speed (Wi-Fi drivers often
+do not). A disk's active time is the share of the time it had requests
+in flight (`/proc/diskstats`' I/O milliseconds). The System Idle Process
 row shows the processors' idle time.
 
 ## Building
@@ -33,8 +46,8 @@ fonts. Beyond WayStep's own requirements it needs `wayland-client` and
 zig build -Doptimize=ReleaseSafe --prefix /usr/local install
 ```
 
-Built with ReleaseSafe it uses about 0.2 % of one processor while it
-shows, at the normal speed with 500 processes, and about 15 MB of memory.
+Built with ReleaseSafe, at the normal speed with 500 processes, a sample
+takes about 2 ms and a frame 2.5 ms, and it uses about 15 MB of memory.
 
 ## Testing
 
@@ -43,7 +56,7 @@ meter, sorting, and the number formats. `scripts/ui-test.sh` drives the
 window in a headless WayStep: it sorts the process list, ends processes
 (one ignoring SIGTERM), cancels the dialog and turns on the Performance
 options. `scripts/capture.sh` captures each tab; `OUTPUTS=1280x1024@2`
-captures them at scale 2. Both need WayStep built in `../waystep/zig-out`
+captures them at scale 2, and `TABS="disks"` only the tabs named. Both need WayStep built in `../waystep/zig-out`
 and write captures to `.amp/in/artifacts`.
 
 Its icon, in `data/icons`, is drawn in the style of WayStep's own icons

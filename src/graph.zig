@@ -16,7 +16,8 @@ const Rgb = ui.Color;
 const Palette = ui.Palette;
 const Font = ui.Font;
 
-/// The last samples of a figure from 0 to 1, oldest dropped first.
+/// The last samples of a figure, such as a share from 0 to 1 or bytes a
+/// second, oldest dropped first.
 pub const History = struct {
     /// Enough for a plot 2048 logical pixels wide at the closest step.
     pub const capacity = 1024;
@@ -29,7 +30,7 @@ pub const History = struct {
     added: u64 = 0,
 
     pub fn push(h: *History, v: f32) void {
-        h.values[h.head] = std.math.clamp(v, 0, 1);
+        h.values[h.head] = if (std.math.isNan(v)) 0 else @max(0, v);
         h.head = (h.head + 1) % capacity;
         h.len = @min(h.len + 1, capacity);
         h.added +%= 1;
@@ -44,6 +45,13 @@ pub const History = struct {
     pub fn latest(h: *const History) f32 {
         return if (h.len == 0) 0 else h.at(0);
     }
+
+    /// The largest of the newest `n` samples.
+    pub fn peak(h: *const History, n: usize) f32 {
+        var m: f32 = 0;
+        for (0..@min(n, h.len)) |i| m = @max(m, h.at(i));
+        return m;
+    }
 };
 
 /// A curve on a graph: its history, its line, and what fills under it.
@@ -51,6 +59,12 @@ pub const Series = struct {
     history: *const History,
     line: Rgb,
     fill: ?Rgb = null,
+    /// The value at the plot's top; larger ones are drawn at it.
+    max: f32 = 1,
+
+    fn at(s: Series, age: usize) f32 {
+        return std.math.clamp(s.history.at(age) / s.max, 0, 1);
+    }
 };
 
 pub const Colors = struct {
@@ -130,6 +144,11 @@ pub fn valueY(p: Rect, v: f32) f32 {
     return @as(f32, @floatFromInt(p.y + p.h)) - v * @as(f32, @floatFromInt(p.h));
 }
 
+/// How many samples a graph at `r` shows of a history `len` long.
+pub fn visible(r: Rect, o: Options, len: usize) usize {
+    return shown(plotArea(r).w, o.step, len);
+}
+
 /// How many samples show in a plot `w` wide: the newest at its right
 /// edge, then one each `step` pixels to the left, the last at or past
 /// the left edge.
@@ -157,21 +176,21 @@ fn plot(k: Canvas, p: Rect, s: Series, step_: i32) void {
             const a: usize = @intFromFloat(@max(0, @floor(age)));
             if (a + 1 >= n and n > 1 and age > @as(f32, @floatFromInt(n - 1))) continue;
             const t = age - @as(f32, @floatFromInt(a));
-            const v0 = h.at(a);
-            const v1 = if (a + 1 < n) h.at(a + 1) else v0;
+            const v0 = s.at(a);
+            const v1 = if (a + 1 < n) s.at(a + 1) else v0;
             const top = valueY(p, v0 + (v1 - v0) * t);
             if (top < bottom) k.rect(fx, top, fx + 1, bottom, .flat(fill));
         }
     }
     if (n == 1) {
-        const yy = valueY(p, h.at(0));
+        const yy = valueY(p, s.at(0));
         k.line(right - 1, yy, right, yy, 1.5, .round, s.line);
         return;
     }
     var i: usize = 0;
     while (i + 1 < n) : (i += 1) {
         const xa = right - fstep * @as(f32, @floatFromInt(i));
-        k.line(xa, valueY(p, h.at(i)), xa - fstep, valueY(p, h.at(i + 1)), 1.5, .round, s.line);
+        k.line(xa, valueY(p, s.at(i)), xa - fstep, valueY(p, s.at(i + 1)), 1.5, .round, s.line);
     }
 }
 
@@ -222,9 +241,12 @@ test "a history gives its newest sample first, and drops the oldest when full" {
     const newest = (History.capacity + 4) % 100;
     try testing.expectApproxEqAbs(@as(f32, @floatFromInt(newest)) / 100, h.at(0), 1e-6);
     try testing.expectApproxEqAbs(@as(f32, @floatFromInt(newest - 1)) / 100, h.at(1), 1e-6);
-    // Values beyond the range are held to it.
+    // Rates are kept as they are; only negatives are held to 0.
     h.push(1.5);
-    try testing.expectEqual(@as(f32, 1), h.latest());
+    try testing.expectEqual(@as(f32, 1.5), h.latest());
+    h.push(-2);
+    try testing.expectEqual(@as(f32, 0), h.latest());
+    try testing.expectEqual(@as(f32, 1.5), h.peak(2));
 }
 
 test "a plot shows as many samples as reach its left edge" {

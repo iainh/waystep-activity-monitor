@@ -22,7 +22,7 @@ pub const Procs = struct {
     columns: [5]table.Column = .{
         .{ .title = "Image Name", .width = 160 },
         .{ .title = "PID", .width = 60, .right = true },
-        .{ .title = "CPU", .width = 46, .right = true },
+        .{ .title = "CPU", .width = 56, .right = true },
         .{ .title = "CPU Time", .width = 80, .right = true },
         .{ .title = "Mem Usage", .width = 96, .right = true },
     },

@@ -62,7 +62,6 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
         cv.fill(.{ .x = r.x, .y = r.y, .w = r.w, .h = hh }, pal.gray);
         if (sw > 0) ui.look.face(cv, pal, .{ .x = r.x, .y = r.y, .w = sw + 3, .h = hh }, .normal, .vertical);
     }
-    const clip = u.canvas();
     var x = left;
     for (columns, 0..) |*col, i| {
         const cell: Rect = .{ .x = x, .y = r.y, .w = col.width, .h = hh };
@@ -89,7 +88,7 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
         }
         if (u.painting()) {
             // Clipped to the table, so a wide column ends at its edge.
-            const cv = clip.clipped(r.x, r.y, r.x + r.w, r.y + hh);
+            const cv = u.canvas().clipped(r.x, r.y, r.x + r.w, r.y + hh);
             const shown = cv.view(.{ .x = r.x, .y = r.y, .w = r.w, .h = hh });
             const at: Rect = .{ .x = cell.x - r.x, .y = 0, .w = cell.w + 1, .h = hh };
             ui.look.face(shown, pal, at, if (held) .pushed else .normal, .vertical);

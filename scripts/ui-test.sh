@@ -1,0 +1,132 @@
+#!/bin/sh
+# Drives the activity monitor in a headless WayStep: sorts the process
+# list by clicking its titles, ends a process with End Process (and one
+# that ignores SIGTERM, which is killed after three seconds), and turns on
+# the Performance tab's options.
+#
+# Usage: scripts/ui-test.sh
+#
+# Needs a built WayStep beside this tree (../waystep/zig-out) and a built
+# activity monitor (zig build). Prints one line per check; exits 1 if any
+# failed. Captures go to .amp/in/artifacts/ui-*.png.
+set -eu
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+WS=$(cd "$ROOT/../waystep" && pwd)
+ART=$ROOT/.amp/in/artifacts
+CTL=$WS/zig-out/bin/waystepctl
+AM=$ROOT/zig-out/bin/waystep-activity-monitor
+
+if [ "${1:-}" != --inner ]; then
+	for f in "$WS/zig-out/bin/waystep" "$CTL" "$AM"; do
+		[ -x "$f" ] || { echo "missing $f; run zig build" >&2; exit 2; }
+	done
+	mkdir -p "$ART"
+	TMP=$(mktemp -d "$ROOT/.amp/in/ui-test.XXXXXX")
+	trap 'rm -rf "${TMP:?}"' EXIT
+	mkdir "$TMP/home"
+	unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_DATA_HOME
+	export XDG_CONFIG_DIRS=/nonexistent
+	export WAYSTEP_PKGDATADIR="$WS/zig-out/share/waystep" WAYSTEP_PKGCONFDIR="$WS/zig-out/etc/waystep"
+	env -u DISPLAY HOME="$TMP/home" UT_TMP="$TMP" timeout 150 "$WS/zig-out/bin/waystep" \
+		--headless 1024x768 --system-fontconfig --no-xwayland \
+		-s "exec sh '$0' --inner" >"$TMP/waystep.log" 2>&1 || true
+	if [ ! -f "$TMP/result" ]; then
+		tail -n 30 "$TMP/waystep.log" >&2
+		echo "waystep stopped before the checks finished" >&2
+		exit 2
+	fi
+	cat "$TMP/result"
+	grep -q '^FAIL' "$TMP/result" && exit 1
+	exit 0
+fi
+
+# ---- inside waystep ----
+TMP=${UT_TMP:?}
+OUT=$TMP/out
+: >"$OUT"
+trap 'kill $VICTIM $STUBBORN 2>/dev/null || true; cp "$TMP/am.log" "$ART/ui-am.log" 2>/dev/null || true; "$CTL" quit >/dev/null 2>&1 || true; mv "$OUT" "$TMP/result"' EXIT
+VICTIM= STUBBORN=
+
+check() { # check NAME EXPECTED ACTUAL
+	if [ "$2" = "$3" ]; then
+		echo "ok   $1" >>"$OUT"
+	else
+		printf 'FAIL %s\n  expected: %s\n  actual:   %s\n' "$1" "$2" "$3" >>"$OUT"
+	fi
+}
+ctl() { "$CTL" "$@" >/dev/null; }
+click() { ctl motion "$1" "$2"; ctl button 1 click; sleep 0.3; }
+# state PID: the process's state letter, or "gone"; a zombie has ended.
+state() { awk '{ s = $0; sub(/.*\) /, "", s); print substr(s, 1, 1) }' "/proc/$1/stat" 2>/dev/null || echo gone; }
+ended() { case $(state "$1") in Z | gone) echo yes ;; *) echo no ;; esac; }
+
+# Processes whose names sort before any other ('!' before '(').
+cp "$(command -v sleep)" "$TMP/!!victim"
+cp "$(command -v sleep)" "$TMP/!!stubborn"
+"$TMP/!!victim" 300 &
+VICTIM=$!
+sleep 0.5
+
+"$AM" --tab processes >"$TMP/am.log" 2>&1 &
+AMPID=$!
+sleep 1.5
+ctl capture "$ART/ui-start.png"
+# The window's place in a fresh session: the list's first row at y 150,
+# its titles at y 127, End Process at (726, 626).
+check "the monitor is running" no "$(ended $AMPID)"
+
+# Clicking a title sorts by it, largest first for numbers.
+click 512 127
+ctl capture "$ART/ui-sorted-cpu.png"
+click 512 127
+click 330 127
+ctl capture "$ART/ui-sorted-name.png"
+
+# End Process asks first; Return answers Yes.
+click 330 150
+click 726 626
+ctl capture "$ART/ui-confirm.png"
+check "End Process asks before ending" no "$(ended $VICTIM)"
+ctl key Return
+sleep 0.5
+check "Yes ends the process" yes "$(ended $VICTIM)"
+
+# One that ignores SIGTERM is killed after three seconds.
+sh -c 'trap "" TERM; exec "$0" 300' "$TMP/!!stubborn" &
+STUBBORN=$!
+sleep 1.5
+click 330 150
+click 726 626
+ctl key Return
+sleep 1
+check "a process that ignores SIGTERM runs on at first" no "$(ended $STUBBORN)"
+sleep 3
+check "and is killed three seconds later" yes "$(ended $STUBBORN)"
+
+# Escape cancels the dialog; the monitor itself is never killed by it.
+click 330 150
+click 726 626
+ctl key Escape
+sleep 0.3
+check "Escape leaves the process running" no "$(ended $AMPID)"
+ctl capture "$ART/ui-after.png"
+
+# Performance, with its options on, after some history.
+click 447 95
+sleep 0.3
+click 252 447
+click 389 447
+sleep 12
+ctl capture "$ART/ui-performance.png"
+# Ctrl+Tab goes round to Applications.
+ctl mods ctrl
+ctl key Tab
+ctl mods none
+sleep 0.3
+ctl capture "$ART/ui-ctrl-tab.png"
+check "the monitor is still running" no "$(ended $AMPID)"
+# Its own share of the processors over those seconds.
+T=$(awk '{ s = $0; sub(/.*\) /, "", s); split(s, f, " "); print f[12] + f[13] }' "/proc/$AMPID/stat")
+echo "info the monitor used $T ticks of processor time in about 25 seconds" >>"$OUT"
+kill "$AMPID"

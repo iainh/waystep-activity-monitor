@@ -26,6 +26,7 @@ pub fn build(b: *std.Build) void {
         .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "stable/viewporter/viewporter.xml" }) }, "viewporter" },
         .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "staging/fractional-scale/fractional-scale-v1.xml" }) }, "fractional-scale-v1" },
         .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "staging/cursor-shape/cursor-shape-v1.xml" }) }, "cursor-shape-v1" },
+        .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "staging/xdg-activation/xdg-activation-v1.xml" }) }, "xdg-activation-v1" },
         // cursor-shape's glue code refers to the tablet tool interface.
         .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "stable/tablet/tablet-v2.xml" }) }, "tablet-v2" },
         .{ waystep.path("protocol/wlr-foreign-toplevel-management-unstable-v1.xml"), "wlr-foreign-toplevel-management-unstable-v1" },

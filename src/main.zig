@@ -12,7 +12,7 @@ const ui = toolkit.ui;
 const Ui = ui.Context;
 const Id = ui.Id;
 const Rect = ui.Rect;
-const Window = @import("window.zig");
+const client = toolkit.client;
 const sys = @import("sys.zig");
 const format = @import("format.zig");
 const tabs = @import("tabs.zig");
@@ -50,7 +50,8 @@ const Dialog = union(enum) {
 const kill_grace_s = 3;
 
 pub const App = struct {
-    win: *Window.Window,
+    disp: *client.Display,
+    win: *client.Surface,
     ui: Ui,
     lib: *toolkit.font.Library,
     sampler: sys.Sampler,
@@ -139,7 +140,7 @@ pub const App = struct {
             .applications => switch (app.apps.pass(u, area, &app.toplevels)) {
                 .none => {},
                 .end => |t| app.toplevels.close(t),
-                .switch_to => |t| app.toplevels.activate(t, app.win.seat),
+                .switch_to => |t| app.toplevels.activate(t, app.disp.seat),
                 .new_task => app.openNewTask(),
                 .minimize => |t| app.toplevels.toggleMinimized(t),
                 .maximize => |t| app.toplevels.toggleMaximized(t),
@@ -509,7 +510,6 @@ pub const App = struct {
         app.ui.begin(.none, p.surface());
         app.pass() catch |e| std.log.err("drawing the window: {t}", .{e});
         app.ui.end();
-        if (app.ui.cursorChange()) |shape| app.win.setCursor(shape);
         app.ui.changed = false;
         return app.dialog_rect;
     }
@@ -519,15 +519,10 @@ pub const App = struct {
         return app.ui.overlay(p.surface());
     }
 
-    fn input(ctx: *anyopaque, ev: Window.Input) void {
+    fn input(ctx: *anyopaque, ev: client.Input) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         const u = &app.ui;
         const e: ui.Event = switch (ev) {
-            .enter => |m| blk: {
-                u.pointerEntered(.default);
-                u.pointer = .{ .x = m.x, .y = m.y };
-                break :blk .motion;
-            },
             .motion => |m| blk: {
                 u.pointer = .{ .x = m.x, .y = m.y };
                 break :blk .motion;
@@ -540,22 +535,29 @@ pub const App = struct {
             .release => |r| .{ .release = r.button },
             .scroll => |s| .{ .scroll = s.steps },
             .key => |k| .{ .key = .{ .key = .fromKeysym(k.sym, k.utf8), .mods = k.mods } },
+            .focus => return,
         };
         u.begin(e, null);
         app.pass() catch |err| std.log.err("handling input: {t}", .{err});
         u.end();
-        if (u.cursorChange()) |shape| app.win.setCursor(shape);
         if (u.changed or e != .motion) app.win.redraw();
         u.changed = false;
     }
 
-    fn onTick(ctx: *anyopaque) void {
+    fn onClose(ctx: *anyopaque) void {
         const app: *App = @ptrCast(@alignCast(ctx));
+        app.disp.quit();
+    }
+
+    fn onTick(ctx: *anyopaque, fd: i32) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        client.drain(fd);
         app.sampleNow();
     }
 
-    fn onKillTimer(ctx: *anyopaque) void {
+    fn onKillTimer(ctx: *anyopaque, fd: i32) void {
         const app: *App = @ptrCast(@alignCast(ctx));
+        client.drain(fd);
         for (app.ending.items) |e| if (sys.alive(e.pid, e.start)) sys.end(e.pid, true) catch {};
         app.ending.clearRetainingCapacity();
         app.sampleNow();
@@ -657,6 +659,7 @@ fn run(init: std.process.Init, start: ?Tab) !void {
     app.lib.* = try toolkit.font.Library.init(gpa, .{});
     const u = try Ui.init(gpa, app.lib, cfg);
     app.* = .{
+        .disp = undefined,
         .win = undefined,
         .ui = u,
         .lib = app.lib,
@@ -680,22 +683,22 @@ fn run(init: std.process.Init, start: ?Tab) !void {
 
     const min = app.minSize();
     const size: [2]i32 = .{ @max(min[0], @as(i32, @intFromFloat(600 * k))), @max(min[1], @as(i32, @intFromFloat(660 * k))) };
-    app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "Activity Monitor", "waystep-activity-monitor", size[0], size[1]);
+    app.disp = try client.Display.connect();
+    app.win = try app.disp.window(.{ .ctx = app, .paint = App.paint, .overlay = App.overlay, .ui = &app.ui, .input = App.input, .close = App.onClose }, "Activity Monitor", "waystep-activity-monitor", size[0], size[1]);
     app.win.setMinSize(min[0], min[1]);
     app.toplevels.dirty = &app.win.dirty;
     app.procs.my_uid = c.getuid();
-    app.procs.keep_running = .{ c.getpid(), compositorPid(app.win.display) };
-    app.toplevels.bind(app.win.registry, app.win.toplevel_manager_name, app.win.toplevel_manager_version);
-    _ = c.wl_display_roundtrip(app.win.display);
+    app.procs.keep_running = .{ c.getpid(), compositorPid(app.disp.display) };
+    if (app.disp.global("zwlr_foreign_toplevel_manager_v1")) |g| app.toplevels.bind(app.disp.registry, g.name, g.version);
+    _ = c.wl_display_roundtrip(app.disp.display);
     app.apps.refresh(&app.toplevels);
     app.tab = @intFromEnum(start orelse if (app.toplevels.available()) Tab.applications else Tab.processes);
 
     app.sampleNow();
     app.setSpeed();
-    app.win.run(2, .{
-        .{ .fd = app.timer_fd, .ready = App.onTick },
-        .{ .fd = app.kill_fd, .ready = App.onKillTimer },
-    });
+    app.disp.watch(app.timer_fd, app, App.onTick);
+    app.disp.watch(app.kill_fd, app, App.onKillTimer);
+    app.disp.run();
 }
 
 test {

@@ -1,5 +1,485 @@
-pub fn main() void {}
+//! waystep-activity-monitor: Windows 2000's Task Manager for WayStep,
+//! drawn with WayStep's toolkit. Three tabs: the windows open
+//! (Applications), every process (Processes), and the processors' and
+//! memory's use over time (Performance), with a status bar under them.
+
+const std = @import("std");
+const c = @import("c");
+const toolkit = @import("toolkit");
+const build_options = @import("build_options");
+const ui = toolkit.ui;
+const Ui = ui.Context;
+const Id = ui.Id;
+const Rect = ui.Rect;
+const Window = @import("window.zig");
+const sys = @import("sys.zig");
+const format = @import("format.zig");
+const tabs = @import("tabs.zig");
+const Procs = @import("procs.zig").Procs;
+const Apps = @import("apps.zig").Apps;
+const Perf = @import("perf.zig").Perf;
+const perf_mod = @import("perf.zig");
+const Toplevels = @import("toplevels.zig").Toplevels;
+
+const gpa = std.heap.c_allocator;
+
+const Tab = enum { applications, processes, performance };
+const tab_titles = [_][]const u8{ "Applications", "Processes", "Performance" };
+
+/// A dialog over the window, which takes all input while it shows.
+const Dialog = union(enum) {
+    none,
+    new_task,
+    confirm_end: sys.Proc,
+    message: struct { title: []const u8, text: []const u8 },
+};
+
+/// How long a process asked to end has before it is made to.
+const kill_grace_s = 3;
+
+pub const App = struct {
+    win: *Window.Window,
+    ui: Ui,
+    lib: *toolkit.font.Library,
+    sampler: sys.Sampler,
+    toplevels: Toplevels = .{},
+    procs: Procs = .{},
+    apps: Apps = .{},
+    perf: Perf = .{},
+    tab: usize = 0,
+    dialog: Dialog = .none,
+    command: ui.TextField,
+    /// The sampling timer, and the one that ends a process that did not
+    /// end when asked.
+    timer_fd: i32,
+    kill_fd: i32,
+    ending: ?struct { pid: i32, start: u64 } = null,
+    /// The message the last dialog shows, kept here as it is built.
+    message_buf: [256]u8 = undefined,
+
+    fn sampleNow(app: *App) void {
+        app.sampler.sample();
+        app.perf.record(&app.sampler);
+        app.procs.refresh(&app.sampler);
+        app.win.redraw();
+    }
+
+    fn setSpeed(app: *App) void {
+        const ms = perf_mod.speed_ms[app.perf.speed];
+        var spec = std.mem.zeroes(c.struct_itimerspec);
+        if (ms > 0) {
+            spec.it_interval.tv_sec = @intCast(ms / 1000);
+            spec.it_interval.tv_nsec = @intCast(@as(u64, ms % 1000) * 1_000_000);
+            spec.it_value = spec.it_interval;
+        }
+        _ = c.timerfd_settime(app.timer_fd, 0, &spec, null);
+    }
+
+    /// The smallest window the tabs fit in, for the font.
+    fn minSize(app: *App) [2]i32 {
+        const u = &app.ui;
+        const page = Perf.minSize(u);
+        const w = page[0] + 16 + 12;
+        const h = page[1] + tabs.height(u) + 16 + 12 + statusHeight(u);
+        return .{ @max(w, 420), h };
+    }
+
+    fn statusHeight(u: *const Ui) i32 {
+        return u.theme.metrics.row_height + 6;
+    }
+
+    fn pass(app: *App) !void {
+        const u = &app.ui;
+        if (app.toplevels.changed) {
+            app.toplevels.changed = false;
+            app.apps.refresh(&app.toplevels);
+        }
+        const width = app.win.width;
+        const height = app.win.height;
+        u.fill(.{ .w = width, .h = height }, u.theme.palette.gray);
+        const sh = statusHeight(u);
+        const body: Rect = .{ .x = 6, .y = 6, .w = width - 12, .h = height - 12 - sh };
+
+        // While a dialog shows, the window only paints; the dialog has
+        // the event.
+        var held: ?ui.Event = null;
+        if (app.dialog != .none) {
+            held = u.event;
+            u.event = .none;
+        }
+        _ = tabs.tabs(u, "tab", body, &tab_titles, &app.tab);
+        const area = tabs.content(u, body);
+        switch (@as(Tab, @enumFromInt(app.tab))) {
+            .applications => switch (app.apps.pass(u, area, app.toplevels.available())) {
+                .none => {},
+                .end => |t| app.toplevels.close(t),
+                .switch_to => |t| app.toplevels.activate(t, app.win.seat),
+                .new_task => app.openNewTask(),
+            },
+            .processes => if (app.procs.pass(u, area)) |p| {
+                app.dialog = .{ .confirm_end = p };
+                u.changed = true;
+            },
+            .performance => if (try app.perf.pass(u, area, &app.sampler)) app.setSpeed(),
+        }
+        app.statusBar(.{ .x = 0, .y = height - sh, .w = width, .h = sh });
+        if (held) |e| {
+            u.event = e;
+            try app.dialogPass();
+        }
+        // Keys no widget took.
+        if (u.event == .key and app.dialog == .none) {
+            const k = u.event.key;
+            if (k.key == .tab and k.mods.ctrl) {
+                app.tab = if (k.mods.shift) (app.tab + tab_titles.len - 1) % tab_titles.len else (app.tab + 1) % tab_titles.len;
+                u.event = .none;
+                u.changed = true;
+            } else if (k.key == .other and k.key.other == c.XKB_KEY_F5) {
+                // Refresh Now.
+                app.sampleNow();
+                u.event = .none;
+            }
+        }
+    }
+
+    fn statusBar(app: *App, r: Rect) void {
+        const u = &app.ui;
+        if (!u.painting()) return;
+        const s = &app.sampler;
+        var b0: [64]u8 = undefined;
+        var b1: [64]u8 = undefined;
+        var b2: [128]u8 = undefined;
+        var n0: [32]u8 = undefined;
+        var n1: [32]u8 = undefined;
+        const texts = [_][]const u8{
+            std.fmt.bufPrint(&b0, "Processes: {d}", .{s.count()}) catch "",
+            std.fmt.bufPrint(&b1, "CPU Usage: {d}%", .{format.percent(s.busy[0])}) catch "",
+            std.fmt.bufPrint(&b2, "Mem Usage: {s}K / {s}K", .{ format.thousands(&n0, s.mem.used()), format.thousands(&n1, s.mem.total) }) catch "",
+        };
+        const f = u.theme.fonts.normal;
+        // Fields as wide as their text could be, the last taking the rest.
+        const widths = [_]i32{
+            u.textWidth(f, "Processes: 99999") + 12,
+            u.textWidth(f, "CPU Usage: 100%") + 12,
+            0,
+        };
+        u.fill(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, u.theme.palette.shade);
+        var x = r.x + 2;
+        for (texts, widths, 0..) |t, w0, i| {
+            const w = if (i == texts.len - 1) r.x + r.w - 2 - x else w0;
+            const fr: Rect = .{ .x = x, .y = r.y + 3, .w = w, .h = r.h - 5 };
+            u.relief(fr, .sunken);
+            var buf: [256]u8 = undefined;
+            const shown = ui.fit(f, t, fr.w - 8, &buf);
+            u.canvas().clipped(fr.x, fr.y, fr.x + fr.w - 2, fr.y + fr.h).text(f, .{ .x = fr.x + 4, .y = fr.y + @divTrunc(fr.h - @as(i32, @intCast(f.height)), 2) }, u.theme.palette.black, shown);
+            x += w + 2;
+        }
+    }
+
+    fn openNewTask(app: *App) void {
+        app.dialog = .new_task;
+        app.command.setText(gpa, "") catch {};
+        app.ui.focus = Id.of("command", 0);
+        app.ui.changed = true;
+    }
+
+    fn showMessage(app: *App, title: []const u8, comptime fmt: []const u8, args: anytype) void {
+        const text = std.fmt.bufPrint(&app.message_buf, fmt, args) catch "The operation could not be completed.";
+        app.dialog = .{ .message = .{ .title = title, .text = text } };
+        app.ui.changed = true;
+    }
+
+    fn dialogPass(app: *App) !void {
+        const u = &app.ui;
+        const m = u.theme.metrics;
+        const bh = m.button_height;
+        const bw = u.buttonWidth("Cancel", 84);
+        const w: i32 = @min(app.win.width - 24, 400);
+        const inner_w = w - 32;
+        var title: []const u8 = "";
+        var text: []const u8 = "";
+        switch (app.dialog) {
+            .none => return,
+            .new_task => {
+                title = "Create New Task";
+                text = "Type the name of a program or command, and WayStep will start it for you.";
+            },
+            .confirm_end => |p| {
+                title = "Task Manager Warning";
+                text = std.fmt.bufPrint(&app.message_buf, "WARNING: Ending \"{s}\" (PID {d}) can lose unsaved data and make the system unstable. Are you sure you want to end it?", .{ p.name(), p.pid }) catch "";
+            },
+            .message => |msg| {
+                title = msg.title;
+                text = msg.text;
+            },
+        }
+        const text_h = u.wrapHeight(null, inner_w, text);
+        const field_h = if (app.dialog == .new_task) m.field_height + 8 else 0;
+        const h = 16 + m.line_height + 8 + text_h + 12 + field_h + bh + 16;
+        const r: Rect = .{ .x = @divTrunc(app.win.width - w, 2), .y = @divTrunc(app.win.height - h, 2), .w = w, .h = h };
+        if (u.painting()) {
+            u.fill(r, u.theme.palette.gray);
+            u.canvas().outline(r, u.theme.palette.black);
+            u.relief(r.inset(1), .raised);
+        }
+        var y = r.y + 16;
+        u.text(u.theme.fonts.bold, r.x + 16, y, u.theme.palette.black, title);
+        y += m.line_height + 8;
+        u.label(.{ .x = r.x + 12, .y = y, .w = inner_w + 8, .h = text_h }, text, .{ .wrap = true });
+        y += text_h + 12;
+        const by = r.y + r.h - 16 - bh;
+        const right = r.x + r.w - 16;
+        var ok = false;
+        var cancel = false;
+        switch (app.dialog) {
+            .new_task => {
+                const lw = u.labelWidth(null, "Open:");
+                u.label(.{ .x = r.x + 12, .y = y, .w = lw, .h = m.field_height }, "Open:", .{});
+                if (u.focus == null) u.focus = Id.of("command", 0);
+                const res = try u.textField(Id.of("command", 0), &app.command, .{ .x = r.x + 16 + lw, .y = y, .w = right - r.x - 16 - lw, .h = m.field_height }, .{});
+                if (res == .submitted) ok = true;
+                if (u.button(Id.of("dlg-ok", 0), .{ .x = right - 2 * bw - 8, .y = by, .w = bw, .h = bh }, "OK", .{ .enabled = app.command.text.items.len > 0 })) ok = true;
+                if (u.button(Id.of("dlg-cancel", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "Cancel", .{})) cancel = true;
+            },
+            .confirm_end => {
+                if (u.button(Id.of("dlg-yes", 0), .{ .x = right - 2 * bw - 8, .y = by, .w = bw, .h = bh }, "Yes", .{})) ok = true;
+                if (u.button(Id.of("dlg-no", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "No", .{})) cancel = true;
+            },
+            .message => {
+                if (u.button(Id.of("dlg-ok", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "OK", .{})) cancel = true;
+            },
+            .none => unreachable,
+        }
+        if (u.event == .key) switch (u.event.key.key) {
+            .escape => cancel = true,
+            .enter => if (app.dialog != .new_task) {
+                ok = app.dialog == .confirm_end;
+                cancel = !ok;
+            },
+            else => {},
+        };
+        // Nothing under the dialog sees its input.
+        u.event = .none;
+        if (cancel) {
+            app.dialog = .none;
+            u.focus = null;
+            u.changed = true;
+        } else if (ok) {
+            const d = app.dialog;
+            app.dialog = .none;
+            u.focus = null;
+            u.changed = true;
+            switch (d) {
+                .new_task => app.newTask(),
+                .confirm_end => |p| app.endProcess(p),
+                else => {},
+            }
+        }
+    }
+
+    fn newTask(app: *App) void {
+        const cmd = std.mem.trim(u8, app.command.text.items, " \t");
+        if (cmd.len == 0) return;
+        var prog_buf: [256]u8 = undefined;
+        const prog = firstWord(cmd);
+        if (!findProgram(prog, &prog_buf)) {
+            app.showMessage("Create New Task", "Cannot find '{s}'. Make sure you typed the name correctly, and then try again.", .{prog});
+            return;
+        }
+        if (!spawn(cmd)) app.showMessage("Create New Task", "'{s}' could not be started.", .{cmd});
+    }
+
+    fn endProcess(app: *App, p: sys.Proc) void {
+        sys.end(p.pid, false) catch |e| switch (e) {
+            error.NoSuchProcess => {},
+            error.AccessDenied => app.showMessage("Unable to Terminate Process", "The operation could not be completed. Access is denied to \"{s}\" (PID {d}).", .{ p.name(), p.pid }),
+            error.Failed => app.showMessage("Unable to Terminate Process", "The operation could not be completed.", .{}),
+        };
+        if (app.dialog != .none) return;
+        // Made to end if it has not in a few seconds.
+        app.ending = .{ .pid = p.pid, .start = p.start };
+        var spec = std.mem.zeroes(c.struct_itimerspec);
+        spec.it_value.tv_sec = kill_grace_s;
+        _ = c.timerfd_settime(app.kill_fd, 0, &spec, null);
+        app.sampleNow();
+    }
+
+    // ---- the window's callbacks ----
+
+    fn paint(ctx: *anyopaque, p: *ui.Paint) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.ui.begin(.none, p.surface());
+        app.pass() catch |e| std.log.err("drawing the window: {t}", .{e});
+        app.ui.end();
+        app.ui.changed = false;
+    }
+
+    fn overlay(ctx: *anyopaque, p: *ui.Paint) ?ui.Rect {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        return app.ui.overlay(p.surface());
+    }
+
+    fn input(ctx: *anyopaque, ev: Window.Input) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        const u = &app.ui;
+        const e: ui.Event = switch (ev) {
+            .motion => |m| blk: {
+                u.pointer = .{ .x = m.x, .y = m.y };
+                break :blk .motion;
+            },
+            .leave => blk: {
+                u.pointer = .{ .x = -1, .y = -1 };
+                break :blk .motion;
+            },
+            .press => |p| .{ .press = .{ .button = p.button, .time = p.time } },
+            .release => |r| .{ .release = r.button },
+            .scroll => |s| .{ .scroll = s.steps },
+            .key => |k| .{ .key = .{ .key = .fromKeysym(k.sym, k.utf8), .mods = k.mods } },
+        };
+        u.begin(e, null);
+        app.pass() catch |err| std.log.err("handling input: {t}", .{err});
+        u.end();
+        if (u.changed or e != .motion) app.win.redraw();
+        u.changed = false;
+    }
+
+    fn onTick(ctx: *anyopaque) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.sampleNow();
+    }
+
+    fn onKillTimer(ctx: *anyopaque) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        const e = app.ending orelse return;
+        app.ending = null;
+        if (sys.alive(e.pid, e.start)) sys.end(e.pid, true) catch {};
+        app.sampleNow();
+    }
+};
+
+/// The program a command runs: its first word.
+fn firstWord(cmd: []const u8) []const u8 {
+    const end = std.mem.indexOfAny(u8, cmd, " \t") orelse cmd.len;
+    return cmd[0..end];
+}
+
+/// Whether `prog` names a program that can be run: a path to one, or one
+/// on $PATH. A shell word with quotes or a variable is let through to
+/// the shell.
+fn findProgram(prog: []const u8, buf: *[256]u8) bool {
+    if (std.mem.indexOfAny(u8, prog, "'\"$=;|&<>") != null) return true;
+    if (std.mem.indexOfScalar(u8, prog, '/') != null) {
+        const z = std.fmt.bufPrintSentinel(buf, "{s}", .{prog}, 0) catch return false;
+        return c.access(z, c.X_OK) == 0;
+    }
+    const path = std.mem.span(c.getenv("PATH") orelse return false);
+    var dirs = std.mem.splitScalar(u8, path, ':');
+    while (dirs.next()) |d| {
+        const z = std.fmt.bufPrintSentinel(buf, "{s}/{s}", .{ if (d.len == 0) "." else d, prog }, 0) catch continue;
+        var st: c.struct_stat = undefined;
+        if (c.stat(z, &st) == 0 and st.st_mode & c.S_IFMT == c.S_IFREG and c.access(z, c.X_OK) == 0) return true;
+    }
+    return false;
+}
+
+/// Runs `cmd` with the shell in a session of its own, so it outlives the
+/// activity monitor; the child between them is waited for at once, so
+/// nothing is left to reap.
+fn spawn(cmd: []const u8) bool {
+    const z = gpa.dupeSentinel(u8, cmd, 0) catch return false;
+    defer gpa.free(z);
+    const pid = c.fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        _ = c.setsid();
+        if (c.fork() == 0) {
+            const argv = [_:null]?[*:0]const u8{ "sh", "-c", z.ptr };
+            _ = c.execv("/bin/sh", @ptrCast(&argv));
+            c._exit(127);
+        }
+        c._exit(0);
+    }
+    var status: c_int = 0;
+    _ = c.waitpid(pid, &status, 0);
+    return true;
+}
+
+fn usage() u8 {
+    std.debug.print(
+        \\Usage: waystep-activity-monitor [--tab applications|processes|performance]
+        \\
+        \\Shows the windows open, the processes running, and the use of the
+        \\processors and memory, as Windows 2000's Task Manager.
+        \\
+    , .{});
+    return 1;
+}
+
+pub fn main(init: std.process.Init) u8 {
+    const args = init.minimal.args.toSlice(init.arena.allocator()) catch return 1;
+    var start: ?Tab = null;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--version") or std.mem.eql(u8, a, "-v")) {
+            std.debug.print("waystep-activity-monitor {s}\n", .{build_options.version});
+            return 0;
+        } else if (std.mem.eql(u8, a, "--tab") and i + 1 < args.len) {
+            i += 1;
+            start = std.meta.stringToEnum(Tab, args[i]) orelse return usage();
+        } else return usage();
+    }
+    run(init, start) catch |e| {
+        std.debug.print("waystep-activity-monitor: {t}\n", .{e});
+        return 1;
+    };
+    return 0;
+}
+
+fn run(init: std.process.Init, start: ?Tab) !void {
+    const app = try gpa.create(App);
+    const home = init.environ_map.get("HOME") orelse "/";
+    const cfg = toolkit.gtk_settings.fontConfig(gpa, init.io, init.environ_map, home) orelse ui.FontConfig{};
+    app.lib = try gpa.create(toolkit.font.Library);
+    app.lib.* = try toolkit.font.Library.init(gpa, .{});
+    const u = try Ui.init(gpa, app.lib, cfg);
+    app.* = .{
+        .win = undefined,
+        .ui = u,
+        .lib = app.lib,
+        .sampler = .init(gpa),
+        .command = ui.TextField.init(u.theme.fonts.normal, .{ .h = u.theme.metrics.field_height }),
+        .timer_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK),
+        .kill_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK),
+    };
+    // Column widths were chosen for a 20-pixel row; wider for a larger
+    // font.
+    const k = @as(f32, @floatFromInt(app.ui.theme.metrics.row_height)) / 20;
+    for (&app.procs.columns) |*col| col.width = @intFromFloat(@round(@as(f32, @floatFromInt(col.width)) * k));
+    for (&app.apps.columns) |*col| col.width = @intFromFloat(@round(@as(f32, @floatFromInt(col.width)) * k));
+
+    const min = app.minSize();
+    const size: [2]i32 = .{ @max(min[0], @as(i32, @intFromFloat(560 * k))), @max(min[1], @as(i32, @intFromFloat(600 * k))) };
+    app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "Activity Monitor", "waystep-activity-monitor", size[0], size[1]);
+    app.win.setMinSize(min[0], min[1]);
+    app.toplevels.dirty = &app.win.dirty;
+    app.toplevels.bind(app.win.registry, app.win.toplevel_manager_name, app.win.toplevel_manager_version);
+    _ = c.wl_display_roundtrip(app.win.display);
+    app.apps.refresh(&app.toplevels);
+    app.tab = @intFromEnum(start orelse if (app.toplevels.available()) Tab.applications else Tab.processes);
+
+    app.sampleNow();
+    app.setSpeed();
+    app.win.run(2, .{
+        .{ .fd = app.timer_fd, .ready = App.onTick },
+        .{ .fd = app.kill_fd, .ready = App.onKillTimer },
+    });
+}
+
 test {
     _ = @import("sys.zig");
     _ = @import("graph.zig");
+    _ = @import("format.zig");
+    _ = @import("procs.zig");
+    _ = @import("perf.zig");
 }

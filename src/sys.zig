@@ -1,6 +1,7 @@
-//! What the activity monitor shows, read from /proc: the processors' busy
-//! time, memory, and each process's name, processor time, memory and
-//! threads. `Sampler.sample` reads it all once a tick, as Windows' Task
+//! What the activity monitor shows, read from /proc and /sys: the
+//! processors' busy time, memory, each process's name, user, processor
+//! time, memory and threads, and each network adapter's and disk's
+//! traffic. `Sampler.sample` reads it all once a tick, as Windows' Task
 //! Manager refreshes: about a millisecond for a few hundred processes,
 //! with no allocation once the process table has grown to fit.
 //!
@@ -223,6 +224,30 @@ pub fn displayName(comm: []const u8, cmdline: []const u8) []const u8 {
     return comm;
 }
 
+/// A short name kept inline, such as a user's or a device's.
+pub const ShortText = struct {
+    buf: [32]u8 = undefined,
+    len: u8 = 0,
+
+    pub fn of(s: []const u8) ShortText {
+        var t: ShortText = .{};
+        t.set(s);
+        return t;
+    }
+
+    /// Cut on a character's boundary when it is too long.
+    pub fn set(t: *ShortText, s: []const u8) void {
+        var n = @min(s.len, t.buf.len);
+        while (n > 0 and n < s.len and s[n] & 0xc0 == 0x80) n -= 1;
+        @memcpy(t.buf[0..n], s[0..n]);
+        t.len = @intCast(n);
+    }
+
+    pub fn get(t: *const ShortText) []const u8 {
+        return t.buf[0..t.len];
+    }
+};
+
 pub const Proc = struct {
     pid: i32,
     ppid: i32 = 0,
@@ -236,6 +261,10 @@ pub const Proc = struct {
     /// KiB in memory.
     mem_kb: u64 = 0,
     threads: u32 = 0,
+    /// The user it runs as: the owner of its /proc directory, which
+    /// follows its effective user.
+    uid: u32 = std.math.maxInt(u32),
+    user: ShortText = .of("root"),
     seen: bool = true,
 
     pub fn name(p: *const Proc) []const u8 {
@@ -275,8 +304,20 @@ pub const Sampler = struct {
     handles: u64 = 0,
     /// Processes gone since the last sample, kept to remove them.
     gone: std.ArrayList(i32) = .empty,
+    /// Network adapters and block devices, in the order the kernel lists
+    /// them.
+    nets: std.ArrayList(NetDev) = .empty,
+    disks: std.ArrayList(Disk) = .empty,
+    /// User names by user ID, looked up once each.
+    users: std.AutoHashMapUnmanaged(u32, ShortText) = .empty,
+    /// When the last sample was taken, and the seconds since the one
+    /// before.
+    when_ns: i128 = 0,
+    dt: f64 = 0,
     /// A sample has been taken, so the next can find differences.
     primed: bool = false,
+    /// Samples taken.
+    ticks_taken: u64 = 0,
     buf: [64 * 1024]u8 = undefined,
 
     pub fn init(gpa: std.mem.Allocator) Sampler {
@@ -292,6 +333,9 @@ pub const Sampler = struct {
     pub fn deinit(s: *Sampler) void {
         s.procs.deinit(s.gpa);
         s.gone.deinit(s.gpa);
+        s.nets.deinit(s.gpa);
+        s.disks.deinit(s.gpa);
+        s.users.deinit(s.gpa);
     }
 
     /// The processes, the idle one included.
@@ -302,6 +346,11 @@ pub const Sampler = struct {
     /// Reads everything again. Differences from the last sample give the
     /// processors' and processes' use since then.
     pub fn sample(s: *Sampler) void {
+        var ts: c.struct_timespec = undefined;
+        _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
+        const now_ns = @as(i128, ts.tv_sec) * 1_000_000_000 + ts.tv_nsec;
+        s.dt = if (s.primed) @as(f64, @floatFromInt(now_ns - s.when_ns)) / 1e9 else 0;
+        s.when_ns = now_ns;
         // Processors.
         var now: [max_cpus + 1]CpuTimes = @splat(.{});
         if (readFile("/proc/stat", &s.buf)) |text| {
@@ -340,13 +389,17 @@ pub const Sampler = struct {
             p.cpu = if (s.primed) 1 - s.busy[0] else 0;
             p.ticks = now[0].idle + now[0].iowait;
             p.threads = @intCast(s.ncpu);
+            p.uid = 0;
         }
 
         s.gone.clearRetainingCapacity();
         it = s.procs.valueIterator();
         while (it.next()) |p| if (!p.seen) s.gone.append(s.gpa, p.pid) catch {};
         for (s.gone.items) |pid| _ = s.procs.remove(pid);
+        s.readNets();
+        s.readDisks();
         s.primed = true;
+        s.ticks_taken +%= 1;
     }
 
     fn readProcesses(s: *Sampler, elapsed: u64) void {
@@ -368,12 +421,25 @@ pub const Sampler = struct {
                 s.nameProcess(gp.value_ptr, st.comm);
             }
             const proc = gp.value_ptr;
+            // A process that ran another program (exec) keeps its PID and
+            // start time; its name follows the program.
+            const renamed = !std.mem.startsWith(u8, proc.name(), st.comm);
+            if (renamed) s.nameProcess(proc, st.comm);
+            // Its user, looked for when it is new or ran another program,
+            // and else every eighth tick, as a daemon gives up root.
+            const recheck = proc.uid == std.math.maxInt(u32) or renamed or
+                @as(u64, @intCast(pid)) % 8 == s.ticks_taken % 8;
             proc.cpu = if (elapsed > 0) @floatCast(@min(1, @as(f64, @floatFromInt(ticks -| proc.ticks)) / @as(f64, @floatFromInt(elapsed)))) else 0;
             proc.ticks = ticks;
             proc.ppid = st.ppid;
             proc.mem_kb = st.rss * s.page_kb;
             proc.threads = st.threads;
             proc.seen = true;
+            var ds: c.struct_stat = undefined;
+            if (recheck and c.fstatat(c.dirfd(dir), @ptrCast(&ent.*.d_name), &ds, 0) == 0 and ds.st_uid != proc.uid) {
+                proc.uid = ds.st_uid;
+                proc.user = s.userName(ds.st_uid);
+            }
             s.threads += st.threads;
         }
     }
@@ -395,11 +461,212 @@ pub const Sampler = struct {
         p.setName(displayName(kc, cmd));
     }
 
+    /// The name of user `uid`, else the number.
+    fn userName(s: *Sampler, uid: u32) ShortText {
+        if (s.users.get(uid)) |t| return t;
+        var t: ShortText = .{};
+        if (c.getpwuid(uid)) |pw| {
+            t.set(std.mem.span(pw.*.pw_name));
+        } else {
+            var b: [16]u8 = undefined;
+            t.set(std.fmt.bufPrint(&b, "{d}", .{uid}) catch "?");
+        }
+        s.users.put(s.gpa, uid, t) catch {};
+        return t;
+    }
+
+    /// Bytes a second from a counter's change over the last tick.
+    fn rate(s: *const Sampler, before: u64, after: u64) f64 {
+        if (s.dt <= 0 or after < before) return 0;
+        return @as(f64, @floatFromInt(after - before)) / s.dt;
+    }
+
+    fn readNets(s: *Sampler) void {
+        var lines: [64]NetLine = undefined;
+        const text = readFile("/proc/net/dev", &s.buf) orelse return;
+        const n = parseNetDev(text, &lines);
+        for (s.nets.items) |*d| d.seen = false;
+        var path: [96]u8 = undefined;
+        var small: [64]u8 = undefined;
+        for (lines[0..n]) |l| {
+            const known = findByName(NetDev, &s.nets, l.name) != null;
+            const d = findOrAdd(NetDev, s.gpa, &s.nets, l.name) orelse continue;
+            d.rx_rate = if (known) s.rate(d.rx, l.rx) else 0;
+            d.tx_rate = if (known) s.rate(d.tx, l.tx) else 0;
+            d.rx = l.rx;
+            d.tx = l.tx;
+            d.seen = true;
+            d.speed = null;
+            if (std.fmt.bufPrintSentinel(&path, "/sys/class/net/{s}/speed", .{l.name}, 0)) |p| {
+                if (readFile(p, &small)) |t| {
+                    const v = std.fmt.parseInt(i64, std.mem.trim(u8, t, " \n"), 10) catch -1;
+                    if (v > 0) d.speed = @intCast(@min(v, std.math.maxInt(u32)));
+                }
+            } else |_| {}
+            d.state.set("unknown");
+            if (std.fmt.bufPrintSentinel(&path, "/sys/class/net/{s}/operstate", .{l.name}, 0)) |p| {
+                if (readFile(p, &small)) |t| d.state.set(std.mem.trim(u8, t, " \n"));
+            } else |_| {}
+        }
+        removeUnseen(NetDev, &s.nets);
+    }
+
+    fn readDisks(s: *Sampler) void {
+        var lines: [256]DiskLine = undefined;
+        const text = readFile("/proc/diskstats", &s.buf) orelse return;
+        const n = parseDiskstats(text, &lines);
+        for (s.disks.items) |*d| d.seen = false;
+        var path: [96]u8 = undefined;
+        var small: [128]u8 = undefined;
+        for (lines[0..n]) |l| {
+            const known = findByName(Disk, &s.disks, l.name) != null;
+            const d = findOrAdd(Disk, s.gpa, &s.disks, l.name) orelse continue;
+            if (!known) {
+                // Whole disks are in /sys/block; partitions are not.
+                const p = std.fmt.bufPrintSentinel(&path, "/sys/block/{s}", .{l.name}, 0) catch continue;
+                d.whole = c.access(p, c.F_OK) == 0 and !std.mem.startsWith(u8, l.name, "loop") and !std.mem.startsWith(u8, l.name, "ram");
+                for ([_][]const u8{ "device/model", "dm/name" }) |leaf| {
+                    const mp = std.fmt.bufPrintSentinel(&path, "/sys/block/{s}/{s}", .{ l.name, leaf }, 0) catch continue;
+                    if (readFile(mp, &small)) |t| if (std.mem.trim(u8, t, " \n").len > 0) {
+                        d.model.set(std.mem.trim(u8, t, " \n"));
+                        break;
+                    };
+                }
+            } else {
+                d.read_rate = s.rate(d.read_sectors, l.read_sectors) * 512;
+                d.write_rate = s.rate(d.write_sectors, l.write_sectors) * 512;
+                d.busy = if (s.dt > 0 and l.io_ms >= d.io_ms) @floatCast(@min(1, @as(f64, @floatFromInt(l.io_ms - d.io_ms)) / (s.dt * 1000))) else 0;
+            }
+            d.read_sectors = l.read_sectors;
+            d.write_sectors = l.write_sectors;
+            d.io_ms = l.io_ms;
+            d.seen = true;
+            if (d.whole) {
+                // Media can come and go, as in an optical drive.
+                d.size = 0;
+                const p = std.fmt.bufPrintSentinel(&path, "/sys/block/{s}/size", .{l.name}, 0) catch continue;
+                if (readFile(p, &small)) |t| d.size = (std.fmt.parseInt(u64, std.mem.trim(u8, t, " \n"), 10) catch 0) * 512;
+            }
+        }
+        removeUnseen(Disk, &s.disks);
+    }
+
     /// Processor time in seconds from clock ticks.
     pub fn seconds(s: *const Sampler, ticks: u64) u64 {
         return ticks / s.hz;
     }
 };
+
+// ---- network adapters and disks ----
+
+/// A network adapter, from /proc/net/dev and /sys/class/net.
+pub const NetDev = struct {
+    name: ShortText,
+    /// Bytes received and sent since it came up, and a second over the
+    /// last tick.
+    rx: u64 = 0,
+    tx: u64 = 0,
+    rx_rate: f64 = 0,
+    tx_rate: f64 = 0,
+    /// The link's speed in megabits a second, when it says.
+    speed: ?u32 = null,
+    /// Its operstate: up, down, dormant, unknown.
+    state: ShortText = .{},
+    seen: bool = false,
+};
+
+/// A block device, from /proc/diskstats and /sys/block.
+pub const Disk = struct {
+    name: ShortText,
+    model: ShortText = .{},
+    /// A whole disk, not a partition, a loop device or a RAM disk: the
+    /// ones shown.
+    whole: bool = false,
+    /// Bytes, zero without media.
+    size: u64 = 0,
+    read_sectors: u64 = 0,
+    write_sectors: u64 = 0,
+    io_ms: u64 = 0,
+    /// Bytes a second, and the share of the last tick it was busy.
+    read_rate: f64 = 0,
+    write_rate: f64 = 0,
+    busy: f32 = 0,
+    seen: bool = false,
+
+    pub fn shown(d: *const Disk) bool {
+        return d.whole and d.size > 0;
+    }
+};
+
+fn findByName(comptime T: type, list: *std.ArrayList(T), name: []const u8) ?*T {
+    for (list.items) |*x| if (std.mem.eql(u8, x.name.get(), name)) return x;
+    return null;
+}
+
+fn findOrAdd(comptime T: type, gpa: std.mem.Allocator, list: *std.ArrayList(T), name: []const u8) ?*T {
+    if (findByName(T, list, name)) |x| return x;
+    list.append(gpa, .{ .name = .of(name) }) catch return null;
+    return &list.items[list.items.len - 1];
+}
+
+fn removeUnseen(comptime T: type, list: *std.ArrayList(T)) void {
+    var i: usize = 0;
+    while (i < list.items.len) {
+        if (list.items[i].seen) i += 1 else _ = list.orderedRemove(i);
+    }
+}
+
+pub const NetLine = struct { name: []const u8, rx: u64, tx: u64 };
+
+/// Reads /proc/net/dev's adapters: bytes received and sent.
+pub fn parseNetDev(text: []const u8, out: []NetLine) usize {
+    var n: usize = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (n == out.len) break;
+        // Large counters can run into the name's colon: "eth0:123".
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        const name = std.mem.trim(u8, line[0..colon], " ");
+        if (name.len == 0 or std.mem.indexOfScalar(u8, name, '|') != null) continue;
+        var f = std.mem.tokenizeScalar(u8, line[colon + 1 ..], ' ');
+        var v: [9]u64 = undefined;
+        var got: usize = 0;
+        while (got < v.len) : (got += 1) {
+            const tok = f.next() orelse break;
+            v[got] = std.fmt.parseInt(u64, tok, 10) catch 0;
+        }
+        if (got < v.len) continue;
+        out[n] = .{ .name = name, .rx = v[0], .tx = v[8] };
+        n += 1;
+    }
+    return n;
+}
+
+pub const DiskLine = struct { name: []const u8, read_sectors: u64, write_sectors: u64, io_ms: u64 };
+
+/// Reads /proc/diskstats: each device's 512-byte sectors read and
+/// written, and the milliseconds it was busy.
+pub fn parseDiskstats(text: []const u8, out: []DiskLine) usize {
+    var n: usize = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (n == out.len) break;
+        var f = std.mem.tokenizeScalar(u8, line, ' ');
+        _ = f.next() orelse continue;
+        _ = f.next() orelse continue;
+        const name = f.next() orelse continue;
+        var v: [10]u64 = undefined;
+        var got: usize = 0;
+        while (got < v.len) : (got += 1) {
+            const tok = f.next() orelse break;
+            v[got] = std.fmt.parseInt(u64, tok, 10) catch 0;
+        }
+        if (got < v.len) continue;
+        out[n] = .{ .name = name, .read_sectors = v[2], .write_sectors = v[6], .io_ms = v[9] };
+        n += 1;
+    }
+    return n;
+}
 
 /// Ends process `pid` as Task Manager's End Process does: asks it to
 /// end (SIGTERM); `kill` makes it (SIGKILL).
@@ -496,6 +763,37 @@ test "meminfo is read by name, in KiB" {
     try testing.expectEqual(@as(u64, 9_000_000), m.committed);
 }
 
+test "network adapters are read past the headers, a name touching its counters too" {
+    const text =
+        \\Inter-|   Receive                                                |  Transmit
+        \\ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+        \\    lo:     100       1    0    0    0     0          0         0      100       1    0    0    0     0       0          0
+        \\eth0:4294967296 9 0 0 0 0 0 0 77 3 0 0 0 0 0 0
+        \\ bad: 1 2 3
+    ;
+    var out: [4]NetLine = undefined;
+    const n = parseNetDev(text, &out);
+    try testing.expectEqual(@as(usize, 2), n);
+    try testing.expectEqualStrings("eth0", out[1].name);
+    try testing.expectEqual(@as(u64, 4294967296), out[1].rx);
+    try testing.expectEqual(@as(u64, 77), out[1].tx);
+}
+
+test "diskstats gives sectors read and written and the busy milliseconds" {
+    const text =
+        \\ 259       0 nvme0n1 50514 1226 3064392 7300 81300 30646 3812368 10979 0 10601 25354 0 0 0 0 1738 7074
+        \\   8      16 sdb 10 0 20 1 2 0 4 0 0 9 1
+        \\   1       0 short 1 2 3
+    ;
+    var out: [4]DiskLine = undefined;
+    try testing.expectEqual(@as(usize, 2), parseDiskstats(text, &out));
+    try testing.expectEqualStrings("nvme0n1", out[0].name);
+    try testing.expectEqual(@as(u64, 3064392), out[0].read_sectors);
+    try testing.expectEqual(@as(u64, 3812368), out[0].write_sectors);
+    try testing.expectEqual(@as(u64, 10601), out[0].io_ms);
+    try testing.expectEqual(@as(u64, 9), out[1].io_ms);
+}
+
 test "sampling this machine finds this process, and the idle one" {
     var s: Sampler = .init(testing.allocator);
     defer s.deinit();
@@ -504,8 +802,47 @@ test "sampling this machine finds this process, and the idle one" {
     const me = s.procs.get(@intCast(c.getpid())) orelse return error.NotFound;
     try testing.expect(me.mem_kb > 0);
     try testing.expect(me.threads >= 1);
+    try testing.expectEqual(@as(u32, @intCast(c.geteuid())), me.uid);
+    try testing.expect(me.user.len > 0);
     try testing.expect(s.procs.contains(idle_pid));
     try testing.expect(s.mem.total > 0 and s.mem.used() <= s.mem.total);
     try testing.expect(s.ncpu >= 1);
     for (s.busy[0 .. s.ncpu + 1]) |b| try testing.expect(b >= 0 and b <= 1);
+}
+
+test "a process that runs another program takes that program's name" {
+    var fds: [2]c_int = undefined;
+    try testing.expectEqual(@as(c_int, 0), c.pipe(&fds));
+    const pid = c.fork();
+    if (pid == 0) {
+        _ = c.dup2(fds[0], 0);
+        _ = c.close(fds[1]);
+        const argv = [_:null]?[*:0]const u8{ "sh", "-c", "read l; exec sleep 30" };
+        _ = c.execv("/bin/sh", @ptrCast(&argv));
+        c._exit(127);
+    }
+    _ = c.close(fds[0]);
+    defer {
+        _ = c.kill(pid, c.SIGKILL);
+        _ = c.waitpid(pid, null, 0);
+        _ = c.close(fds[1]);
+    }
+    var s: Sampler = .init(testing.allocator);
+    defer s.deinit();
+    // Until the shell has started, the child is still this test.
+    var tries: usize = 0;
+    while (tries < 200) : (tries += 1) {
+        s.sample();
+        if (std.mem.eql(u8, s.procs.get(pid).?.name(), "sh")) break;
+        _ = c.usleep(10_000);
+    }
+    try testing.expectEqualStrings("sh", s.procs.get(pid).?.name());
+    _ = c.write(fds[1], "go\n", 3);
+    tries = 0;
+    while (tries < 200) : (tries += 1) {
+        s.sample();
+        if (std.mem.eql(u8, s.procs.get(pid).?.name(), "sleep")) break;
+        _ = c.usleep(10_000);
+    }
+    try testing.expectEqualStrings("sleep", s.procs.get(pid).?.name());
 }

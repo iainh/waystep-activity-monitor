@@ -31,6 +31,8 @@ pub const Handler = struct {
 pub const Mods = ui.Mods;
 
 pub const Input = union(enum) {
+    /// The pointer came in at (x, y), showing the default shape.
+    enter: struct { x: i32, y: i32 },
     motion: struct { x: i32, y: i32 },
     leave,
     press: struct { x: i32, y: i32, button: u32, time: u32 },
@@ -74,8 +76,7 @@ pub const Window = struct {
     keymap: ?*c.struct_xkb_keymap = null,
     xkb_state: ?*c.struct_xkb_state = null,
     mods: Mods = .{},
-    /// The pointer's shape, set with the serial of its last enter.
-    cursor: ui.Context.Cursor = .default,
+    /// The serial of the pointer's last enter, for setting its shape.
     enter_serial: u32 = 0,
     pointer_x: i32 = 0,
     pointer_y: i32 = 0,
@@ -227,13 +228,8 @@ pub const Window = struct {
 
     /// Shows `shape` while the pointer is over the window.
     pub fn setCursor(w: *Window, shape: ui.Context.Cursor) void {
-        if (shape == w.cursor) return;
-        w.cursor = shape;
         const d = w.cursor_device orelse return;
-        c.wp_cursor_shape_device_v1_set_shape(d, w.enter_serial, switch (shape) {
-            .default => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT,
-            .col_resize => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_COL_RESIZE,
-        });
+        c.wp_cursor_shape_device_v1_set_shape(d, w.enter_serial, @intFromEnum(shape));
     }
 
     pub fn redraw(w: *Window) void {
@@ -500,11 +496,10 @@ pub const Window = struct {
     fn onPointerEnter(data: ?*anyopaque, _: ?*c.struct_wl_pointer, serial: u32, _: ?*c.struct_wl_surface, x: c.wl_fixed_t, y: c.wl_fixed_t) callconv(.c) void {
         const w: *Window = @ptrCast(@alignCast(data));
         w.enter_serial = serial;
-        w.cursor = .default;
-        if (w.cursor_device) |d| c.wp_cursor_shape_device_v1_set_shape(d, serial, c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+        w.setCursor(.default);
         w.pointer_x = w.fixed(x);
         w.pointer_y = w.fixed(y);
-        w.send(.{ .motion = .{ .x = w.pointer_x, .y = w.pointer_y } });
+        w.send(.{ .enter = .{ .x = w.pointer_x, .y = w.pointer_y } });
     }
 
     fn onPointerLeave(data: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, _: ?*c.struct_wl_surface) callconv(.c) void {

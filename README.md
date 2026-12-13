@@ -8,7 +8,7 @@ centre.
 | Tab | What it shows |
 | --- | --- |
 | Applications | The windows open on the desktop, through wlr-foreign-toplevel-management. End Task closes one, Switch To (or a double click) brings it forward, and New Task starts a command with the shell. |
-| Processes | Every process with its name, user, PID, share of all the processors, processor time and memory. Click a title to sort by it, again to reverse; drag the edge between titles to resize a column. End Process (or Delete) asks first, sends SIGTERM, and SIGKILL if the process has not ended three seconds later. |
+| Processes | Every process with its name, user, PID, share of all the processors, processor time and memory. Click a title to sort by it, again to reverse; drag the edge between titles to resize a column. Show tree puts each process under its parent, siblings in the sort order. End Process (or Delete) asks first, sends SIGTERM, and SIGKILL if the process has not ended three seconds later; End Process Tree (or Shift+Delete) does the same to the process and every process under it, parents first so none starts a child in place of one ended. |
 | Performance | The processors' use now and over time, memory's, and the totals, physical memory, commit charge and kernel memory in KiB. Kernel times adds the kernel's share as a red line; One graph per CPU shows each processor's. Below them, Linux's load average and a graph of pressure stalls: the share of each sample in which some task waited for a processor, for memory or for I/O (`/proc/pressure`), scaled to a round percentage above the highest. Update speed samples every half second, second or four seconds, or pauses. |
 | Networking | A graph of each adapter's bytes received and sent, scaled to a round figure above what it carried, over a table of the adapters with their use of the link, link speed, rates and state. The loopback adapter is left out. |
 | Disks | A graph of each disk's active time over a table of the disks with their model, active time, read and write rates and capacity. Partitions, loop devices, RAM disks and drives without media are left out. |
@@ -54,7 +54,7 @@ takes about 2 ms and a frame 2.5 ms, and it uses about 15 MB of memory.
 `zig build test` runs the unit tests: the `/proc` parsers, the graph and
 meter, sorting, and the number formats. `scripts/ui-test.sh` drives the
 window in a headless WayStep: it sorts the process list, ends processes
-(one ignoring SIGTERM), cancels the dialog and turns on the Performance
+(one ignoring SIGTERM) and a process tree, cancels the dialog and turns on the Performance
 options. `scripts/capture.sh` captures each tab; `OUTPUTS=1280x1024@2`
 captures them at scale 2, and `TABS="disks"` only the tabs named. Both need WayStep built in `../waystep/zig-out`
 and write captures to `.amp/in/artifacts`.

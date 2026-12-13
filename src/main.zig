@@ -33,7 +33,8 @@ const tab_titles = [_][]const u8{ "Applications", "Processes", "Performance", "N
 const Dialog = union(enum) {
     none,
     new_task,
-    confirm_end: sys.Proc,
+    /// Ending a process, or it and every process under it.
+    confirm_end: struct { proc: sys.Proc, tree: bool },
     message: struct { title: []const u8, text: []const u8 },
 };
 
@@ -58,7 +59,10 @@ pub const App = struct {
     /// end when asked.
     timer_fd: i32,
     kill_fd: i32,
-    ending: ?struct { pid: i32, start: u64 } = null,
+    /// Processes asked to end, made to when the kill timer fires.
+    ending: std.ArrayList(struct { pid: i32, start: u64 }) = .empty,
+    /// A process tree being ended, parents first.
+    tree: std.ArrayList(sys.Proc) = .empty,
     /// The message the last dialog shows, kept here as it is built.
     message_buf: [256]u8 = undefined,
 
@@ -123,9 +127,17 @@ pub const App = struct {
                 .switch_to => |t| app.toplevels.activate(t, app.win.seat),
                 .new_task => app.openNewTask(),
             },
-            .processes => if (app.procs.pass(u, area)) |p| {
-                app.dialog = .{ .confirm_end = p };
-                u.changed = true;
+            .processes => switch (app.procs.pass(u, area)) {
+                .none => {},
+                .end => |p| {
+                    app.dialog = .{ .confirm_end = .{ .proc = p, .tree = false } };
+                    u.changed = true;
+                },
+                .end_tree => |p| {
+                    app.procs.descendants(p, &app.tree) catch {};
+                    app.dialog = .{ .confirm_end = .{ .proc = p, .tree = true } };
+                    u.changed = true;
+                },
             },
             .performance => if (try app.perf.pass(u, area, &app.sampler)) app.setSpeed(),
             .networking => app.net.pass(u, area),
@@ -213,9 +225,14 @@ pub const App = struct {
                 title = "Create New Task";
                 text = "Type the name of a program or command, and WayStep will start it for you.";
             },
-            .confirm_end => |p| {
+            .confirm_end => |e| {
                 title = "Task Manager Warning";
-                text = std.fmt.bufPrint(&app.message_buf, "WARNING: Ending \"{s}\" (PID {d}) can lose unsaved data and make the system unstable. Are you sure you want to end it?", .{ p.name(), p.pid }) catch "";
+                const p = e.proc;
+                const others = app.tree.items.len -| 1;
+                text = if (!e.tree)
+                    std.fmt.bufPrint(&app.message_buf, "WARNING: Ending \"{s}\" (PID {d}) can lose unsaved data and make the system unstable. Are you sure you want to end it?", .{ p.name(), p.pid }) catch ""
+                else
+                    std.fmt.bufPrint(&app.message_buf, "WARNING: Ending the tree of \"{s}\" (PID {d}) ends it and the {d} process{s} it started, and can lose unsaved data and make the system unstable. Are you sure you want to end them?", .{ p.name(), p.pid, others, if (others == 1) "" else "es" }) catch "";
             },
             .message => |msg| {
                 title = msg.title;
@@ -280,7 +297,7 @@ pub const App = struct {
             u.changed = true;
             switch (d) {
                 .new_task => app.newTask(),
-                .confirm_end => |p| app.endProcess(p),
+                .confirm_end => |e| if (e.tree) app.endTree(e.proc) else app.endProcess(e.proc),
                 else => {},
             }
         }
@@ -305,12 +322,40 @@ pub const App = struct {
             error.Failed => app.showMessage("Unable to Terminate Process", "The operation could not be completed.", .{}),
         };
         if (app.dialog != .none) return;
-        // Made to end if it has not in a few seconds.
-        app.ending = .{ .pid = p.pid, .start = p.start };
+        app.killLater(&.{p});
+        app.sampleNow();
+    }
+
+    /// Ends `root` and every process under it, as listed now: parents
+    /// first, so none starts a new child in place of one ended. The
+    /// monitor ends itself last, if it is in the tree.
+    fn endTree(app: *App, root: sys.Proc) void {
+        app.procs.descendants(root, &app.tree) catch return;
+        const self = c.getpid();
+        var denied: usize = 0;
+        var me: ?sys.Proc = null;
+        for (app.tree.items) |p| {
+            if (p.pid == self) {
+                me = p;
+                continue;
+            }
+            sys.end(p.pid, false) catch |e| switch (e) {
+                error.NoSuchProcess => {},
+                else => denied += 1,
+            };
+        }
+        app.killLater(app.tree.items);
+        if (me != null) sys.end(self, false) catch {};
+        if (denied > 0) app.showMessage("Unable to Terminate Process", "{d} of the {d} processes in the tree of \"{s}\" (PID {d}) could not be ended. Access is denied.", .{ denied, app.tree.items.len, root.name(), root.pid });
+        app.sampleNow();
+    }
+
+    /// Makes `procs` end if they have not in a few seconds.
+    fn killLater(app: *App, procs: []const sys.Proc) void {
+        for (procs) |p| app.ending.append(gpa, .{ .pid = p.pid, .start = p.start }) catch {};
         var spec = std.mem.zeroes(c.struct_itimerspec);
         spec.it_value.tv_sec = kill_grace_s;
         _ = c.timerfd_settime(app.kill_fd, 0, &spec, null);
-        app.sampleNow();
     }
 
     // ---- the window's callbacks ----
@@ -359,9 +404,8 @@ pub const App = struct {
 
     fn onKillTimer(ctx: *anyopaque) void {
         const app: *App = @ptrCast(@alignCast(ctx));
-        const e = app.ending orelse return;
-        app.ending = null;
-        if (sys.alive(e.pid, e.start)) sys.end(e.pid, true) catch {};
+        for (app.ending.items) |e| if (sys.alive(e.pid, e.start)) sys.end(e.pid, true) catch {};
+        app.ending.clearRetainingCapacity();
         app.sampleNow();
     }
 };

@@ -1,8 +1,9 @@
 #!/bin/sh
 # Drives the activity monitor in a headless WayStep: sorts the process
 # list by clicking its titles, ends a process with End Process (and one
-# that ignores SIGTERM, which is killed after three seconds), and turns on
-# the Performance tab's options.
+# that ignores SIGTERM, which is killed after three seconds), ends a
+# process and its children with End Process Tree, shows the tree, and
+# turns on the Performance tab's options.
 #
 # Usage: scripts/ui-test.sh
 #
@@ -45,8 +46,8 @@ fi
 TMP=${UT_TMP:?}
 OUT=$TMP/out
 : >"$OUT"
-trap 'kill $VICTIM $STUBBORN 2>/dev/null || true; cp "$TMP/am.log" "$ART/ui-am.log" 2>/dev/null || true; "$CTL" quit >/dev/null 2>&1 || true; mv "$OUT" "$TMP/result"' EXIT
-VICTIM= STUBBORN=
+trap 'kill $VICTIM $STUBBORN $PARENT $CHILDREN 2>/dev/null || true; cp "$TMP/am.log" "$ART/ui-am.log" 2>/dev/null || true; "$CTL" quit >/dev/null 2>&1 || true; mv "$OUT" "$TMP/result"' EXIT
+VICTIM= STUBBORN= PARENT= CHILDREN=
 
 check() { # check NAME EXPECTED ACTUAL
 	if [ "$2" = "$3" ]; then
@@ -74,7 +75,7 @@ sleep 1.5
 ctl capture "$ART/ui-start.png"
 # The window's place in a fresh session: the list's first row at y 120,
 # its titles at y 97 (Image Name at x 314, CPU at 552), End Process at
-# (746, 656).
+# (746, 656), End Process Tree at (628, 656), Show tree at (252, 656).
 check "the monitor is running" no "$(ended $AMPID)"
 
 # Clicking a title sorts by it, largest first for numbers.
@@ -104,6 +105,28 @@ sleep 1
 check "a process that ignores SIGTERM runs on at first" no "$(ended $STUBBORN)"
 sleep 3
 check "and is killed three seconds later" yes "$(ended $STUBBORN)"
+
+# End Process Tree ends a shell and both its children. Sorted by name,
+# the children come before their parent, in the third row.
+cp "$(command -v sh)" "$TMP/!!parent"
+cp "$(command -v sleep)" "$TMP/!!child"
+"$TMP/!!parent" -c '"$0" 300 & "$0" 300 & wait' "$TMP/!!child" &
+PARENT=$!
+sleep 1.5
+CHILDREN=$(pgrep -P "$PARENT" | tr '\n' ' ')
+check "the parent has two children" 2 "$(echo $CHILDREN | wc -w)"
+# Shown as a tree, the children sit under the parent.
+click 252 656
+sleep 0.3
+ctl capture "$ART/ui-tree.png"
+click 252 656
+click 330 160
+click 628 656
+ctl capture "$ART/ui-confirm-tree.png"
+ctl key Return
+sleep 0.5
+check "End Process Tree ends the parent" yes "$(ended $PARENT)"
+for c in $CHILDREN; do check "and its child $c" yes "$(ended $c)"; done
 
 # Escape cancels the dialog; the monitor itself is never killed by it.
 click 330 120

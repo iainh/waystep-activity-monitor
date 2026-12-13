@@ -41,10 +41,14 @@ pub fn headerHeight(u: *const Ui) i32 {
 }
 
 const edge_grab = 3;
+/// How far each level of a tree is indented.
+const indent_step = 12;
 const min_width = 24;
 
 /// A table `name` in `r` of `count` rows. `cells.text(row, column, buf)`
-/// gives each cell's text, written in `buf` or not.
+/// gives each cell's text, written in `buf` or not. When `cells` has
+/// `depth(row)`, the first column is a tree: each row indented by its
+/// depth, with a guide from its parent.
 pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: *State, count: usize, cells: anytype) Result {
     var res: Result = .{};
     const hh = headerHeight(u);
@@ -112,6 +116,11 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
         ui.look.face(cv, pal, .{ .x = x, .y = r.y, .w = r.x + r.w - x, .h = hh }, .normal, .vertical);
     }
 
+    const Cells = switch (@typeInfo(@TypeOf(cells))) {
+        .pointer => |pi| pi.child,
+        else => @TypeOf(cells),
+    };
+    const tree = @hasDecl(Cells, "depth");
     const Rows = struct {
         u: *Ui,
         columns: []const Column,
@@ -125,8 +134,21 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
                 var raw: [256]u8 = undefined;
                 var fitted: [256]u8 = undefined;
                 const s = rows.cells.text(row.index, ci, &raw);
-                const t = ui.fit(f, s, col.width - 8, &fitted);
-                const tx = if (col.right) cx_ + col.width - 5 - ui.textWidth(f, t) else cx_ + 4;
+                var indent: i32 = 0;
+                if (tree and ci == 0) {
+                    const d: i32 = @intCast(rows.cells.depth(row.index));
+                    indent = d * indent_step;
+                    if (d > 0) {
+                        // An elbow from the parent's column to the name.
+                        const gx = cx_ + indent - indent_step + 8;
+                        const mid = @divTrunc(row.rect.h, 2);
+                        const guide = cx.theme.palette.shade;
+                        cv.fill(.{ .x = gx, .y = 0, .w = 1, .h = mid + 1 }, guide);
+                        cv.fill(.{ .x = gx, .y = mid, .w = indent_step - 6, .h = 1 }, guide);
+                    }
+                }
+                const t = ui.fit(f, s, col.width - 8 - indent, &fitted);
+                const tx = if (col.right) cx_ + col.width - 5 - ui.textWidth(f, t) else cx_ + 4 + indent;
                 cv.clipped(cx_, 0, cx_ + col.width - 1, row.rect.h).text(f, .{ .x = tx, .y = ty }, cx.theme.palette.black, t);
                 cx_ += col.width;
             }

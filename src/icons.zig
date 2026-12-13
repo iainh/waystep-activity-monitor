@@ -223,62 +223,6 @@ fn readFile(path: [:0]const u8, buf: []u8) ?[]const u8 {
     return buf[0..n];
 }
 
-/// `src` scaled to w x h. raster's scaler drops the alpha channel, so
-/// images with one are scaled here: averaged over the source pixels each
-/// covers when shrinking, interpolated when growing, with premultiplied
-/// alpha so transparent pixels' colours do not bleed into the edges.
-pub fn scale(src: *raster.Image, w: u32, h: u32) ?*raster.Image {
-    if (src.channels() != 4) return raster.smoothScaleImage(src, w, h, .mitchell) catch null;
-    const out = raster.Image.create(gpa, w, h, true) catch return null;
-    const sw = src.width;
-    const sh = src.height;
-    const sp = src.pixels();
-    const dp = out.pixels();
-    for (0..h) |y| for (0..w) |x| {
-        var acc = [4]f32{ 0, 0, 0, 0 };
-        var weight: f32 = 0;
-        if (w <= sw and h <= sh) {
-            const x0 = x * sw / w;
-            const x1 = @max(x0 + 1, (x + 1) * sw / w);
-            const y0 = y * sh / h;
-            const y1 = @max(y0 + 1, (y + 1) * sh / h);
-            for (y0..y1) |sy| for (x0..x1) |sx| {
-                addPixel(&acc, sp, (sy * sw + sx) * 4, 1);
-                weight += 1;
-            };
-        } else {
-            // Bilinear, on pixel centres.
-            const fx = std.math.clamp((@as(f32, @floatFromInt(x)) + 0.5) * @as(f32, @floatFromInt(sw)) / @as(f32, @floatFromInt(w)) - 0.5, 0, @as(f32, @floatFromInt(sw - 1)));
-            const fy = std.math.clamp((@as(f32, @floatFromInt(y)) + 0.5) * @as(f32, @floatFromInt(sh)) / @as(f32, @floatFromInt(h)) - 0.5, 0, @as(f32, @floatFromInt(sh - 1)));
-            const ix: usize = @intFromFloat(fx);
-            const iy: usize = @intFromFloat(fy);
-            const tx = fx - @as(f32, @floatFromInt(ix));
-            const ty = fy - @as(f32, @floatFromInt(iy));
-            const ix1 = @min(ix + 1, sw - 1);
-            const iy1 = @min(iy + 1, sh - 1);
-            addPixel(&acc, sp, (iy * sw + ix) * 4, (1 - tx) * (1 - ty));
-            addPixel(&acc, sp, (iy * sw + ix1) * 4, tx * (1 - ty));
-            addPixel(&acc, sp, (iy1 * sw + ix) * 4, (1 - tx) * ty);
-            addPixel(&acc, sp, (iy1 * sw + ix1) * 4, tx * ty);
-            weight = 1;
-        }
-        const d = (y * w + x) * 4;
-        const a = acc[3] / weight;
-        // acc[k] sums colour times alpha in 0 to 1; acc[3] alpha in 0 to 255.
-        for (0..3) |k| dp[d + k] = if (acc[3] > 0) @intFromFloat(@round(std.math.clamp(acc[k] * 255 / acc[3] * 255, 0, 255))) else 0;
-        dp[d + 3] = @intFromFloat(@round(std.math.clamp(a, 0, 255)));
-    };
-    return out;
-}
-
-/// Adds a pixel to `acc` with its colour premultiplied by its alpha (0
-/// to 1) and its alpha in 0 to 255.
-fn addPixel(acc: *[4]f32, px: []const u8, o: usize, k: f32) void {
-    const a = @as(f32, @floatFromInt(px[o + 3])) / 255;
-    for (0..3) |i| acc[i] += @as(f32, @floatFromInt(px[o + i])) / 255 * a * k;
-    acc[3] += @as(f32, @floatFromInt(px[o + 3])) * k;
-}
-
 /// A program without an icon of its own: a small window, 32 pixels, as
 /// WayStep draws one: a black title bar over a grey face, raised.
 fn drawWindow() !*raster.Image {
@@ -328,23 +272,6 @@ fn drawWindow() !*raster.Image {
         put(px, x1 - 3, y0 + 2 + i, text);
     }
     return img;
-}
-
-test "scaling an icon keeps its transparency, and transparent pixels add no colour" {
-    // One opaque red pixel among three transparent black ones.
-    const src = try raster.Image.create(gpa, 2, 2, true);
-    defer src.release();
-    const px = src.pixels();
-    @memset(px, 0);
-    px[0..4].* = .{ 255, 0, 0, 255 };
-    const out = scale(src, 1, 1).?;
-    defer out.release();
-    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 64 }, out.pixels()[0..4]);
-    // Growing keeps the alpha channel too.
-    const big = scale(src, 4, 4).?;
-    defer big.release();
-    try std.testing.expectEqual(@as(usize, 4), big.channels());
-    try std.testing.expectEqual(@as(u8, 0), big.pixels()[(3 * 4 + 3) * 4 + 3]);
 }
 
 test "a desktop entry names its icon, window class and program" {

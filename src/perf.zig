@@ -85,7 +85,9 @@ pub const Perf = struct {
     }
 
     fn meterWidth(u: *const Ui) i32 {
-        return @max(84, u.textWidth(null, "99999 MB") + 28);
+        // Wide enough for its value, and for the groups' bold titles.
+        const titles = @max(ui.textWidth(u.theme.fonts.bold, "CPU Usage"), ui.textWidth(u.theme.fonts.bold, "MEM Usage"));
+        return @max(84, u.textWidth(null, "99999 MB") + 28, titles + 20);
     }
 
     fn parts(u: *const Ui, area: Rect) Parts {

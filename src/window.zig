@@ -92,6 +92,10 @@ pub const Window = struct {
     /// A size the compositor asked for, taken when it configures the
     /// surface.
     pending: ?[2]i32 = null,
+    /// The largest size that fits on the compositor's screen, from
+    /// configure_bounds: a window larger is cut to it when its smallest
+    /// size is set, though never below that.
+    bounds: ?[2]i32 = null,
     /// The preferred scale: from fractional-scale (in 120ths), else the
     /// integer preferred buffer scale.
     scale120: u32 = 120,
@@ -161,14 +165,18 @@ pub const Window = struct {
     }
 
     /// Sets the smallest size the window may be, as its contents need
-    /// for the font, and grows it to that size if it is smaller.
+    /// for the font: grows it to that size if it is smaller, and cuts
+    /// one larger than the screen to fit, if that size allows.
     pub fn setMinSize(w: *Window, width: i32, height: i32) void {
         w.min_width = width;
         w.min_height = height;
         w.setSize();
-        if (w.width < width or w.height < height) {
-            w.width = @max(w.width, width);
-            w.height = @max(w.height, height);
+        var fit: [2]i32 = .{ w.width, w.height };
+        if (w.bounds) |b| fit = .{ @min(fit[0], b[0]), @min(fit[1], b[1]) };
+        fit = .{ @max(fit[0], width), @max(fit[1], height) };
+        if (fit[0] != w.width or fit[1] != w.height) {
+            w.width = fit[0];
+            w.height = fit[1];
             w.dirty = true;
         }
     }
@@ -380,7 +388,10 @@ pub const Window = struct {
         .wm_capabilities = null,
     };
 
-    fn onConfigureBounds(_: ?*anyopaque, _: ?*c.struct_xdg_toplevel, _: i32, _: i32) callconv(.c) void {}
+    fn onConfigureBounds(data: ?*anyopaque, _: ?*c.struct_xdg_toplevel, width: i32, height: i32) callconv(.c) void {
+        const w: *Window = @ptrCast(@alignCast(data));
+        w.bounds = if (width > 0 and height > 0) .{ width, height } else null;
+    }
 
     /// The compositor's size for the window, taken with the surface's
     /// configure; zero leaves the size to the window.

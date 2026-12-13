@@ -228,7 +228,8 @@ pub const App = struct {
         const m = u.theme.metrics;
         const bh = m.button_height;
         const bw = u.buttonWidth("Cancel", 84);
-        const w: i32 = @min(app.win.width - 24, 400);
+        // 400 wide at the 20-pixel row the dialogs were drawn for.
+        const w: i32 = @min(app.win.width - 24, @divTrunc(400 * m.row_height, 20));
         const inner_w = w - 32;
         var title: []const u8 = "";
         var text: []const u8 = "";
@@ -580,11 +581,15 @@ fn run(init: std.process.Init, start: ?Tab) !void {
         .kill_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK),
     };
     // Column widths were chosen for a 20-pixel row; wider for a larger
-    // font.
+    // font, and at least as wide as their titles with a sort arrow.
     const k = @as(f32, @floatFromInt(app.ui.theme.metrics.row_height)) / 20;
-    for (&app.procs.columns) |*col| col.width = @intFromFloat(@round(@as(f32, @floatFromInt(col.width)) * k));
+    inline for (.{ &app.procs.columns, &app.apps.columns, &app.net.columns, &app.disks.columns }) |cols| {
+        for (cols) |*col| col.width = @max(
+            @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(col.width)) * k))),
+            app.ui.textWidth(null, col.title) + 21,
+        );
+    }
     app.procs.layout();
-    for (&app.apps.columns) |*col| col.width = @intFromFloat(@round(@as(f32, @floatFromInt(col.width)) * k));
 
     const min = app.minSize();
     const size: [2]i32 = .{ @max(min[0], @as(i32, @intFromFloat(600 * k))), @max(min[1], @as(i32, @intFromFloat(660 * k))) };

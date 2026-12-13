@@ -135,7 +135,8 @@ for c in $CHILDREN; do check "and its child $c" yes "$(ended $c)"; done
 # Resume is the fourth item, after one separator; Below Normal Priority
 # the tenth, after two.
 cp "$(command -v sleep)" "$TMP/!!sig"
-"$TMP/!!sig" 300 &
+# A value longer than a table cuts in one go, first in Get Info's Environment.
+AAA_LONG_VALUE=$(printf '%0300d' 0) "$TMP/!!sig" 300 &
 SIG=$!
 sleep 1.5
 menu() { ctl motion 330 120; ctl button 3 click; sleep 0.3; }
@@ -157,6 +158,11 @@ menu
 item 11 3
 sleep 0.5
 ctl capture "$ART/ui-info.png"
+# Ctrl+Tab three times reaches its Environment, which shows the long value.
+for _ in 1 2 3; do ctl mods ctrl; ctl key Tab; ctl mods none; done
+sleep 1
+check "Get Info's Environment shows a long value" no "$(ended $AMPID)"
+ctl capture "$ART/ui-info-env.png"
 kill "$SIG"
 
 # Escape cancels the dialog; the monitor itself is never killed by it.

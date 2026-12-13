@@ -88,6 +88,7 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "waystep-activity-monitor", .root_module = mod });
     b.installArtifact(exe);
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("data/waystep-activity-monitor.desktop"), .{ .custom = datadir }, "applications/waystep-activity-monitor.desktop").step);
+    b.getInstallStep().dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("data/icons"), .install_dir = .{ .custom = datadir }, .install_subdir = "icons" }).step);
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.addPassthruArgs();

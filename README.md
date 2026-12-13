@@ -46,4 +46,7 @@ options. `scripts/capture.sh` captures each tab; `OUTPUTS=1280x1024@2`
 captures them at scale 2. Both need WayStep built in `../waystep/zig-out`
 and write captures to `.amp/in/artifacts`.
 
-Licence: GPL-2.0-or-later, like WayStep. See `COPYING`.
+Its icon, in `data/icons`, is drawn in the style of WayStep's own icons
+and installs into the hicolor theme at 64, 128 and 256 pixels.
+
+Licence: GPL-2.0-or-later, like WayStep, icon included. See `COPYING`.

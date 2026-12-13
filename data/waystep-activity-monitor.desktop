@@ -4,5 +4,5 @@ Name=WayStep Activity Monitor
 GenericName=Task Manager
 Comment=See and end running programs, and watch processor and memory use
 Exec=waystep-activity-monitor
-Icon=utilities-system-monitor
+Icon=waystep-activity-monitor
 Categories=System;Monitor;

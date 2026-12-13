@@ -2,10 +2,11 @@
 //! in /proc. General has its program's path, command line, working
 //! directory, user, parent, state, priority, start time, processor time
 //! and memory; Open Files the files, sockets, pipes and devices it has
-//! open; Libraries the libraries and other files mapped into it. It is
-//! read when it opens and on Refresh, not every tick. The kernel shows
-//! another user's open files, paths and maps only to root, and the
-//! window says so where they would be.
+//! open; Libraries the libraries and other files mapped into it;
+//! Environment its environment variables; Limits its resource limits.
+//! It is read when it opens and on Refresh, not every tick. The kernel
+//! shows another user's open files, paths, maps and environment only to
+//! root, and the window says so where they would be.
 
 const std = @import("std");
 const c = @import("c");
@@ -33,6 +34,37 @@ pub fn fileKind(target: []const u8) []const u8 {
     if (std.mem.startsWith(u8, target, "/memfd:")) return "Shared memory";
     if (std.mem.startsWith(u8, target, "/dev/")) return "Device";
     return "File";
+}
+
+/// A process's environment, NAME=VALUE strings apart by NULs as
+/// /proc/PID/environ has them, as name and value.
+pub fn environment(a: Allocator, text: []const u8, out: *std.ArrayList([2][]const u8)) !void {
+    var vars = std.mem.splitScalar(u8, text, 0);
+    while (vars.next()) |v| {
+        if (v.len == 0) continue;
+        const eq = std.mem.indexOfScalar(u8, v, '=') orelse v.len;
+        try out.append(a, .{ v[0..eq], if (eq < v.len) v[eq + 1 ..] else "" });
+    }
+}
+
+/// A process's resource limits from /proc/PID/limits: each limit's name,
+/// soft and hard values and units, in columns where the header puts
+/// them.
+pub fn limits(a: Allocator, text: []const u8, out: *std.ArrayList([4][]const u8)) !void {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    const head = lines.next() orelse return;
+    const soft = std.mem.indexOf(u8, head, "Soft Limit") orelse return;
+    const hard = std.mem.indexOf(u8, head, "Hard Limit") orelse return;
+    const units = std.mem.indexOf(u8, head, "Units") orelse return;
+    while (lines.next()) |line| {
+        if (line.len <= soft) continue;
+        const cut = struct {
+            fn f(l: []const u8, from: usize, to: usize) []const u8 {
+                return std.mem.trim(u8, l[@min(from, l.len)..@min(to, l.len)], " ");
+            }
+        }.f;
+        try out.append(a, .{ cut(line, 0, soft), cut(line, soft, hard), cut(line, hard, units), cut(line, units, line.len) });
+    }
 }
 
 /// The files mapped into a process, each once, in the order
@@ -92,6 +124,10 @@ pub const Info = struct {
     files_denied: bool = false,
     libs: std.ArrayList([]const u8) = .empty,
     libs_denied: bool = false,
+    env: std.ArrayList([2][]const u8) = .empty,
+    env_denied: bool = false,
+    limits: std.ArrayList([4][]const u8) = .empty,
+    limits_denied: bool = false,
     page: usize = 0,
     file_cols: [3]table.Column = .{
         .{ .title = "FD", .width = 44, .right = true },
@@ -104,6 +140,18 @@ pub const Info = struct {
         .{ .title = "Folder", .width = 260 },
     },
     lib_state: table.State = .{},
+    env_cols: [2]table.Column = .{
+        .{ .title = "Name", .width = 160 },
+        .{ .title = "Value", .width = 280 },
+    },
+    env_state: table.State = .{},
+    limit_cols: [4]table.Column = .{
+        .{ .title = "Limit", .width = 170 },
+        .{ .title = "Soft Limit", .width = 100, .right = true },
+        .{ .title = "Hard Limit", .width = 100, .right = true },
+        .{ .title = "Units", .width = 80 },
+    },
+    limit_state: table.State = .{},
     scaled: bool = false,
 
     pub fn create(p: sys.Proc, s: *const sys.Sampler) !*Info {
@@ -132,6 +180,8 @@ pub const Info = struct {
         const pid = info.proc.pid;
         info.files = .empty;
         info.libs = .empty;
+        info.env = .empty;
+        info.limits = .empty;
         info.parent = if (s.procs.get(info.proc.ppid)) |pp|
             std.fmt.allocPrint(a, "{s} (PID {d})", .{ pp.name(), pp.pid }) catch ""
         else if (info.proc.ppid == 0) "None: started by the kernel" else std.fmt.allocPrint(a, "PID {d}", .{info.proc.ppid}) catch "";
@@ -144,6 +194,8 @@ pub const Info = struct {
         if (!live) {
             info.files_denied = true;
             info.libs_denied = true;
+            info.env_denied = true;
+            info.limits_denied = true;
             return;
         }
         var buf: [4096]u8 = undefined;
@@ -165,6 +217,16 @@ pub const Info = struct {
         info.file_state.descending = false;
         info.libs_denied = !info.readLibs(a);
         info.sortLibs();
+        if (readAll(a, pid, "environ")) |t| {
+            info.env_denied = false;
+            environment(a, t, &info.env) catch {};
+        } else info.env_denied = true;
+        sortRows(2, info.env.items, info.env_state);
+        if (readAll(a, pid, "limits")) |t| {
+            info.limits_denied = false;
+            limits(a, t, &info.limits) catch {};
+        } else info.limits_denied = true;
+        sortRows(4, info.limits.items, info.limit_state);
         // Ended while being read, so what failed is missing, not hidden.
         var dir: [32]u8 = undefined;
         const d = std.fmt.bufPrintSentinel(&dir, "/proc/{d}", .{pid}, 0) catch "";
@@ -204,20 +266,7 @@ pub const Info = struct {
     /// The files mapped into the process; false when the kernel will not
     /// say.
     fn readLibs(info: *Info, a: Allocator) bool {
-        var path: [64]u8 = undefined;
-        const p = std.fmt.bufPrintSentinel(&path, "/proc/{d}/maps", .{info.proc.pid}, 0) catch return false;
-        const fd = c.open(p.ptr, c.O_RDONLY | c.O_CLOEXEC);
-        if (fd < 0) return false;
-        defer _ = c.close(fd);
-        var text: std.ArrayList(u8) = .empty;
-        while (true) {
-            text.ensureUnusedCapacity(a, 64 * 1024) catch return true;
-            const r = c.read(fd, text.unusedCapacitySlice().ptr, text.unusedCapacitySlice().len);
-            if (r < 0) return false;
-            if (r == 0) break;
-            text.items.len += @intCast(r);
-        }
-        mappedFiles(a, text.items, &info.libs) catch {};
+        mappedFiles(a, readAll(a, info.proc.pid, "maps") orelse return false, &info.libs) catch {};
         return true;
     }
 
@@ -266,6 +315,16 @@ pub const Info = struct {
         }
     };
 
+    /// Rows of text, such as the environment's and the limits'.
+    fn Rows(comptime n: usize) type {
+        return struct {
+            rows: []const [n][]const u8,
+            pub fn text(t: @This(), row: usize, col: usize, _: *[256]u8) []const u8 {
+                return t.rows[row][col];
+            }
+        };
+    }
+
     const Libs = struct {
         info: *const Info,
         pub fn text(l: Libs, row: usize, col: usize, _: *[256]u8) []const u8 {
@@ -282,7 +341,7 @@ pub const Info = struct {
         const k = @as(f32, @floatFromInt(m.row_height)) / 20;
         if (!info.scaled) {
             info.scaled = true;
-            inline for (.{ &info.file_cols, &info.lib_cols }) |cols| for (cols) |*col| {
+            inline for (.{ &info.file_cols, &info.lib_cols, &info.env_cols, &info.limit_cols }) |cols| for (cols) |*col| {
                 col.width = @max(@as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(col.width)) * k))), u.textWidth(null, col.title) + 21);
             };
         }
@@ -304,7 +363,7 @@ pub const Info = struct {
         const by = r.y + h - 16 - bh;
         const top = r.y + 16 + m.line_height + 8;
         const body: Rect = .{ .x = r.x + 12, .y = top, .w = w - 24, .h = by - 12 - top };
-        const titles = [_][]const u8{ "General", "Open Files", "Libraries" };
+        const titles = [_][]const u8{ "General", "Open Files", "Libraries", "Environment", "Limits" };
         if (tabs.tabs(u, "info-tab", body, &titles, &info.page)) u.changed = true;
         const area = tabs.content(u, body);
         switch (info.page) {
@@ -313,6 +372,16 @@ pub const Info = struct {
                 info.file_cols[2].width = @max(80, area.w - 4 - ui.scroller_width - info.file_cols[0].width - info.file_cols[1].width);
                 const res = table.table(u, "info-files", area, &info.file_cols, &info.file_state, info.files.items.len, Files{ .info = info });
                 if (res.sorted) info.sortFiles();
+            },
+            3 => if (info.env_denied) note(u, area, info.missing()) else if (info.env.items.len == 0) note(u, area, "It has no environment variables.") else {
+                info.env_cols[1].width = @max(80, area.w - 4 - ui.scroller_width - info.env_cols[0].width);
+                const res = table.table(u, "info-env", area, &info.env_cols, &info.env_state, info.env.items.len, Rows(2){ .rows = info.env.items });
+                if (res.sorted) sortRows(2, info.env.items, info.env_state);
+            },
+            4 => if (info.limits_denied) note(u, area, info.missing()) else {
+                info.limit_cols[3].width = @max(u.textWidth(null, "Units") + 21, area.w - 4 - ui.scroller_width - info.limit_cols[0].width - info.limit_cols[1].width - info.limit_cols[2].width);
+                const res = table.table(u, "info-limits", area, &info.limit_cols, &info.limit_state, info.limits.items.len, Rows(4){ .rows = info.limits.items });
+                if (res.sorted) sortRows(4, info.limits.items, info.limit_state);
             },
             else => if (info.libs_denied) note(u, area, info.missing()) else if (info.libs.items.len == 0) note(u, area, if (info.kernelThread()) "Nothing is mapped into a kernel thread." else gone) else {
                 info.lib_cols[1].width = @max(80, area.w - 4 - ui.scroller_width - info.lib_cols[0].width);
@@ -414,6 +483,42 @@ fn note(u: *Ui, area: Rect, s: []const u8) void {
     u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = u.wrapHeight(null, area.w, s) }, s, .{ .wrap = true, .color = u.theme.palette.dark_gray });
 }
 
+/// Rows of text in `st`'s order, ties in the order of the other columns.
+fn sortRows(comptime n: usize, rows: [][n][]const u8, st: table.State) void {
+    const Order = struct {
+        col: usize,
+        desc: bool,
+        fn less(o: @This(), x: [n][]const u8, y: [n][]const u8) bool {
+            var ord = std.mem.order(u8, x[o.col], y[o.col]);
+            if (ord != .eq) return if (o.desc) ord == .gt else ord == .lt;
+            for (0..n) |i| {
+                ord = std.mem.order(u8, x[i], y[i]);
+                if (ord != .eq) return ord == .lt;
+            }
+            return false;
+        }
+    };
+    std.mem.sort([n][]const u8, rows, Order{ .col = st.sort, .desc = st.descending }, Order.less);
+}
+
+/// All of /proc/PID/NAME, or null when the kernel will not say.
+fn readAll(a: Allocator, pid: i32, name: []const u8) ?[]const u8 {
+    var path: [64]u8 = undefined;
+    const p = std.fmt.bufPrintSentinel(&path, "/proc/{d}/{s}", .{ pid, name }, 0) catch return null;
+    const fd = c.open(p.ptr, c.O_RDONLY | c.O_CLOEXEC);
+    if (fd < 0) return null;
+    defer _ = c.close(fd);
+    var text: std.ArrayList(u8) = .empty;
+    while (true) {
+        text.ensureUnusedCapacity(a, 64 * 1024) catch return text.items;
+        const r = c.read(fd, text.unusedCapacitySlice().ptr, text.unusedCapacitySlice().len);
+        if (r < 0) return null;
+        if (r == 0) break;
+        text.items.len += @intCast(r);
+    }
+    return text.items;
+}
+
 /// Where /proc/PID/NAME links to, or null when the kernel will not say.
 fn link(a: Allocator, pid: i32, name: []const u8) ?[]const u8 {
     var path: [64]u8 = undefined;
@@ -478,4 +583,39 @@ test "status numbers and open files' kinds" {
     try std.testing.expectEqualStrings("Kernel object", fileKind("anon_inode:[eventfd]"));
     try std.testing.expectEqualStrings("Device", fileKind("/dev/null"));
     try std.testing.expectEqualStrings("File", fileKind("/home/me/devices.txt"));
+}
+
+test "environment variables split at the first equals sign" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var out: std.ArrayList([2][]const u8) = .empty;
+    try environment(arena.allocator(), "HOME=/home/me\x00OPTS=a=b c\x00ODD\x00EMPTY=\x00", &out);
+    try std.testing.expectEqual(@as(usize, 4), out.items.len);
+    try std.testing.expectEqualStrings("OPTS", out.items[1][0]);
+    try std.testing.expectEqualStrings("a=b c", out.items[1][1]);
+    try std.testing.expectEqualStrings("ODD", out.items[2][0]);
+    try std.testing.expectEqualStrings("", out.items[2][1]);
+    try std.testing.expectEqualStrings("EMPTY", out.items[3][0]);
+}
+
+test "limits are cut where the header's columns start" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var out: std.ArrayList([4][]const u8) = .empty;
+    try limits(arena.allocator(),
+        \\Limit                     Soft Limit           Hard Limit           Units     
+        \\Max stack size            8388608              unlimited            bytes     
+        \\Max open files            1024                 524288               files     
+        \\Max nice priority         0                    0                    
+        \\
+    , &out);
+    try std.testing.expectEqual(@as(usize, 3), out.items.len);
+    try std.testing.expectEqualStrings("Max stack size", out.items[0][0]);
+    try std.testing.expectEqualStrings("8388608", out.items[0][1]);
+    try std.testing.expectEqualStrings("unlimited", out.items[0][2]);
+    try std.testing.expectEqualStrings("bytes", out.items[0][3]);
+    try std.testing.expectEqualStrings("524288", out.items[1][2]);
+    try std.testing.expectEqualStrings("Max nice priority", out.items[2][0]);
+    try std.testing.expectEqualStrings("0", out.items[2][2]);
+    try std.testing.expectEqualStrings("", out.items[2][3]);
 }

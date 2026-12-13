@@ -17,6 +17,8 @@ const Rect = ui.Rect;
 const sys = @import("sys.zig");
 const format = @import("format.zig");
 const table = @import("table.zig");
+const Icons = @import("icons.zig").Icons;
+const raster = toolkit.raster;
 
 const gpa = std.heap.c_allocator;
 
@@ -139,6 +141,8 @@ pub const Procs = struct {
     keep_running: [2]i32 = .{ -1, -1 },
     /// The window's width, to keep the menu inside it.
     window_width: i32 = 0,
+    /// Where each process's picture comes from; none in tests.
+    icons: ?*Icons = null,
 
     const none = std.math.maxInt(u32);
     const Links = struct { first: u32 = none, last: u32 = none, next: u32 = none, done: bool = false };
@@ -309,6 +313,11 @@ pub const Procs = struct {
             .threads => std.fmt.bufPrint(buf, "{d}", .{r.threads}) catch "?",
             .ppid => std.fmt.bufPrint(buf, "{d}", .{r.ppid}) catch "?",
         };
+    }
+
+    pub fn icon(p: *const Procs, row: usize) ?*raster.Image {
+        const ic = p.icons orelse return null;
+        return ic.forProcess(p.rows.items[row].name());
     }
 
     /// The selected process, if it is one that can be ended.

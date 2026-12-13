@@ -52,6 +52,7 @@ pub const App = struct {
     toplevels: Toplevels = .{},
     procs: Procs = .{},
     apps: Apps = .{},
+    icons: @import("icons.zig").Icons = .{},
     perf: Perf = .{},
     net: Net = .{},
     disks: Disks = .{},
@@ -590,6 +591,8 @@ fn run(init: std.process.Init, start: ?Tab) !void {
         );
     }
     app.procs.layout();
+    app.procs.icons = &app.icons;
+    app.apps.icons = &app.icons;
 
     const min = app.minSize();
     const size: [2]i32 = .{ @max(min[0], @as(i32, @intFromFloat(600 * k))), @max(min[1], @as(i32, @intFromFloat(660 * k))) };
@@ -615,6 +618,7 @@ test {
     _ = @import("graph.zig");
     _ = @import("format.zig");
     _ = @import("procs.zig");
+    _ = @import("icons.zig");
     _ = @import("perf.zig");
     _ = @import("net.zig");
     _ = @import("devices.zig");

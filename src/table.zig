@@ -3,7 +3,8 @@
 //! again the other way; dragging the edge between two titles resizes the
 //! column before it. The header lines up with the rows whether or not the
 //! list's scroller shows. Columns wider than the table scroll sideways,
-//! with a scroller under the rows.
+//! with a scroller under the rows. When the cells have `icon(row)`, the
+//! first column shows each row's picture before its text.
 
 const std = @import("std");
 const c = @import("c");
@@ -152,6 +153,7 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
         else => @TypeOf(cells),
     };
     const tree = @hasDecl(Cells, "depth");
+    const icons = @hasDecl(Cells, "icon");
     const Rows = struct {
         u: *Ui,
         left: i32,
@@ -179,6 +181,12 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
                         cv.fill(.{ .x = gx, .y = mid, .w = indent_step - 6, .h = 1 }, guide);
                     }
                 }
+                if (icons and ci == 0) if (rows.cells.icon(row.index)) |img| {
+                    // A picture a row high, less a margin, before the text.
+                    const n = row.rect.h - 4;
+                    cx.image(img, .{ .x = cx_ + 4 + indent, .y = 2, .w = n, .h = n });
+                    indent += n + 4;
+                };
                 const t = ui.fit(f, s, col.width - 8 - indent, &fitted);
                 const tx = if (col.right) cx_ + col.width - 5 - ui.textWidth(f, t) else cx_ + 4 + indent;
                 cv.clipped(cx_, 0, cx_ + col.width - 1, row.rect.h).text(f, .{ .x = tx, .y = ty }, cx.theme.palette.black, t);

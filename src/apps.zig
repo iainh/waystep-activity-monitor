@@ -9,6 +9,7 @@ const Ui = ui.Context;
 const Id = ui.Id;
 const Rect = ui.Rect;
 const table = @import("table.zig");
+const Icons = @import("icons.zig").Icons;
 const Toplevels = @import("toplevels.zig").Toplevels;
 const Task = @import("toplevels.zig").Task;
 
@@ -30,6 +31,7 @@ pub const Apps = struct {
     },
     state: table.State = .{},
     selected: ?*Task = null,
+    icons: ?*Icons = null,
 
     /// Takes the windows as they are now, sorted.
     pub fn refresh(a: *Apps, t: *const Toplevels) void {
@@ -60,6 +62,12 @@ pub const Apps = struct {
     pub fn text(a: *const Apps, row: usize, col: usize, _: *[256]u8) []const u8 {
         const t = a.rows.items[row];
         return if (col == 0) t.name() else "Running";
+    }
+
+    /// The window's program's picture, else a plain window.
+    pub fn icon(a: *const Apps, row: usize) ?*toolkit.raster.Image {
+        const ic = a.icons orelse return null;
+        return ic.forApp(a.rows.items[row].app_id.items) orelse ic.forProcess("");
     }
 
     pub fn pass(a: *Apps, u: *Ui, area: Rect, available: bool) Action {

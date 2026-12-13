@@ -1,0 +1,19 @@
+.{
+    .name = .waystep_activity_monitor,
+    .version = "0.1.0",
+    .fingerprint = 0x235260b9610f28a3,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // WayStep's WINGs widgets, text and fonts, built from its source
+        // tree (src/toolkit.zig).
+        .waystep = .{ .path = "../waystep" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "data",
+        "COPYING",
+        "README.md",
+    },
+}

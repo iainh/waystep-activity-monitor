@@ -17,8 +17,9 @@ const gpa = std.heap.c_allocator;
 pub const Handler = struct {
     ctx: *anyopaque,
     /// Paint the whole window into `paint`, `width` x `height` logical
-    /// pixels.
-    paint: *const fn (ctx: *anyopaque, paint: *ui.Paint) void,
+    /// pixels. Returns null, or the rectangle of a dialog painted after
+    /// flushing the rest of the window, which alone still needs a flush.
+    paint: *const fn (ctx: *anyopaque, paint: *ui.Paint) ?ui.Rect,
     input: *const fn (ctx: *anyopaque, ev: Input) void,
     /// Paint what lies over everything, such as an open pop-up menu, and
     /// return its rectangle (x, y, w, h), or null when there is nothing.
@@ -230,9 +231,8 @@ pub const Window = struct {
         defer image_cache.sweep();
         var p = ui.Paint.init(gpa, @intCast(w.width), @intCast(w.height), w.scale(), &image_cache) catch return;
         defer p.deinit();
-        w.handler.paint(w.handler.ctx, &p);
         // The overlay is drawn over the window's pictures and text.
-        p.flush(null);
+        p.flush(w.handler.paint(w.handler.ctx, &p));
         if (w.handler.overlay(w.handler.ctx, &p)) |r| p.flush(r);
         const dw: i32 = @intCast(p.deviceWidth());
         const dh: i32 = @intCast(p.deviceHeight());

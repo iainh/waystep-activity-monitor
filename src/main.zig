@@ -65,6 +65,10 @@ pub const App = struct {
     disks: Disks = .{},
     tab: usize = 0,
     dialog: Dialog = .none,
+    /// While a pass paints: its paint, and the dialog's rectangle once
+    /// the window under it is flushed.
+    paint_to: ?*ui.Paint = null,
+    dialog_rect: ?Rect = null,
     command: ui.TextField,
     /// The sampling timer, and the one that ends a process that did not
     /// end when asked.
@@ -260,11 +264,29 @@ pub const App = struct {
         return null;
     }
 
+    /// A dialog's frame at `r`. On a scaled output the window's text and
+    /// pictures are drawn at device pixels only when the paint is flushed,
+    /// so the window under the dialog is flushed first, or its text would
+    /// be drawn over the dialog.
+    fn dialogFrame(app: *App, r: Rect) void {
+        const u = &app.ui;
+        if (!u.painting()) return;
+        if (app.paint_to) |p| {
+            p.flush(null);
+            app.dialog_rect = r;
+        }
+        u.fill(r, u.theme.palette.gray);
+        u.canvas().outline(r, u.theme.palette.black);
+        u.relief(r.inset(1), .raised);
+    }
+
     fn dialogPass(app: *App) !void {
         const u = &app.ui;
         if (app.dialog == .info) {
             const info = app.info.?;
-            switch (info.pass(u, app.win.width, app.win.height)) {
+            const r = Info.bounds(u, app.win.width, app.win.height);
+            app.dialogFrame(r);
+            switch (info.pass(u, r)) {
                 .none => {},
                 .refresh => {
                     info.load(&app.sampler);
@@ -329,11 +351,7 @@ pub const App = struct {
         };
         const h = 16 + m.line_height + 8 + text_h + 12 + field_h + bh + 16;
         const r: Rect = .{ .x = @divTrunc(app.win.width - w, 2), .y = @divTrunc(app.win.height - h, 2), .w = w, .h = h };
-        if (u.painting()) {
-            u.fill(r, u.theme.palette.gray);
-            u.canvas().outline(r, u.theme.palette.black);
-            u.relief(r.inset(1), .raised);
-        }
+        app.dialogFrame(r);
         var y = r.y + 16;
         u.text(u.theme.fonts.bold, r.x + 16, y, u.theme.palette.black, title);
         y += m.line_height + 8;
@@ -481,12 +499,16 @@ pub const App = struct {
 
     // ---- the window's callbacks ----
 
-    fn paint(ctx: *anyopaque, p: *ui.Paint) void {
+    fn paint(ctx: *anyopaque, p: *ui.Paint) ?ui.Rect {
         const app: *App = @ptrCast(@alignCast(ctx));
+        app.paint_to = p;
+        app.dialog_rect = null;
+        defer app.paint_to = null;
         app.ui.begin(.none, p.surface());
         app.pass() catch |e| std.log.err("drawing the window: {t}", .{e});
         app.ui.end();
         app.ui.changed = false;
+        return app.dialog_rect;
     }
 
     fn overlay(ctx: *anyopaque, p: *ui.Paint) ?ui.Rect {

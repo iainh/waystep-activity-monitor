@@ -335,8 +335,18 @@ pub const Info = struct {
 
     pub const Result = enum { none, close, refresh };
 
-    /// The window over one `win_w` by `win_h`, which takes all input.
-    pub fn pass(info: *Info, u: *Ui, win_w: i32, win_h: i32) Result {
+    /// Where the window goes over one `win_w` by `win_h`: 560 by 520 at
+    /// the 20-pixel row it was drawn for, centred.
+    pub fn bounds(u: *const Ui, win_w: i32, win_h: i32) Rect {
+        const k = @as(f32, @floatFromInt(u.theme.metrics.row_height)) / 20;
+        const w: i32 = @min(win_w - 24, @as(i32, @intFromFloat(560 * k)));
+        const h: i32 = @min(win_h - 24, @as(i32, @intFromFloat(520 * k)));
+        return .{ .x = @divTrunc(win_w - w, 2), .y = @divTrunc(win_h - h, 2), .w = w, .h = h };
+    }
+
+    /// The window's contents in `r`, its frame already drawn; it takes
+    /// all input.
+    pub fn pass(info: *Info, u: *Ui, r: Rect) Result {
         const m = u.theme.metrics;
         const k = @as(f32, @floatFromInt(m.row_height)) / 20;
         if (!info.scaled) {
@@ -345,14 +355,8 @@ pub const Info = struct {
                 col.width = @max(@as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(col.width)) * k))), u.textWidth(null, col.title) + 21);
             };
         }
-        const w: i32 = @min(win_w - 24, @as(i32, @intFromFloat(560 * k)));
-        const h: i32 = @min(win_h - 24, @as(i32, @intFromFloat(520 * k)));
-        const r: Rect = .{ .x = @divTrunc(win_w - w, 2), .y = @divTrunc(win_h - h, 2), .w = w, .h = h };
-        if (u.painting()) {
-            u.fill(r, u.theme.palette.gray);
-            u.canvas().outline(r, u.theme.palette.black);
-            u.relief(r.inset(1), .raised);
-        }
+        const w = r.w;
+        const h = r.h;
         const a = u.arena.allocator();
         const bold = u.theme.fonts.bold;
         const title = std.fmt.allocPrint(a, "{s} (PID {d})", .{ info.proc.name(), info.proc.pid }) catch "";

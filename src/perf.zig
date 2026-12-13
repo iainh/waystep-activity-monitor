@@ -1,6 +1,7 @@
 //! The Performance tab, as Windows 2000's Task Manager lays it out: the
-//! processors' use now and its history, memory's, then four groups of
-//! figures: totals, physical memory, commit charge and kernel memory.
+//! processors' use now and its history, memory's, then Linux's load
+//! average and pressure stall history, then four groups of figures:
+//! totals, physical memory, commit charge and kernel memory.
 
 const std = @import("std");
 const toolkit = @import("toolkit");
@@ -24,6 +25,9 @@ pub const Perf = struct {
     cpu: graph.History = .{},
     kernel: graph.History = .{},
     mem: graph.History = .{},
+    /// How much of each tick some task stalled for a processor, memory
+    /// and I/O.
+    pressure: [3]graph.History = @splat(.{}),
     /// Each processor's, made when the number of processors is known.
     per_cpu: []graph.History = &.{},
     per_kernel: []graph.History = &.{},
@@ -60,6 +64,7 @@ pub const Perf = struct {
             k.push(s.kernel[i]);
         }
         const m = s.mem;
+        if (s.pressure) |ps| for (&p.pressure, ps) |*h, v| h.push(v);
         p.mem.push(if (m.total > 0) @floatCast(@as(f64, @floatFromInt(m.used())) / @as(f64, @floatFromInt(m.total))) else 0);
     }
 
@@ -68,6 +73,8 @@ pub const Perf = struct {
         cpu_graph: Rect,
         mem_meter: Rect,
         mem_graph: Rect,
+        load: Rect,
+        pressure: Rect,
         options: Rect,
         groups: [4]Rect,
     };
@@ -87,14 +94,16 @@ pub const Perf = struct {
         const groups_h = 2 * gh + gap;
         const opt_h = m.field_height;
         const rows = area.h - groups_h - opt_h - 3 * gap;
-        const row_h = @divTrunc(rows - gap, 2);
+        const row_h = @divTrunc(rows - 2 * gap, 3);
         const mw = meterWidth(u);
         var out: Parts = undefined;
         out.cpu_meter = .{ .x = area.x, .y = area.y, .w = mw, .h = row_h };
         out.cpu_graph = .{ .x = area.x + mw + gap, .y = area.y, .w = area.w - mw - gap, .h = row_h };
         out.mem_meter = .{ .x = area.x, .y = area.y + row_h + gap, .w = mw, .h = row_h };
         out.mem_graph = .{ .x = out.cpu_graph.x, .y = out.mem_meter.y, .w = out.cpu_graph.w, .h = row_h };
-        out.options = .{ .x = area.x, .y = out.mem_meter.y + row_h + gap, .w = area.w, .h = opt_h };
+        out.load = .{ .x = area.x, .y = out.mem_meter.y + row_h + gap, .w = mw, .h = row_h };
+        out.pressure = .{ .x = out.cpu_graph.x, .y = out.load.y, .w = out.cpu_graph.w, .h = row_h };
+        out.options = .{ .x = area.x, .y = out.load.y + row_h + gap, .w = area.w, .h = opt_h };
         const gy = out.options.y + opt_h + gap;
         const gw = @divTrunc(area.w - gap, 2);
         out.groups = .{
@@ -113,8 +122,8 @@ pub const Perf = struct {
     /// The smallest page the tab can be laid out in.
     pub fn minSize(u: *const Ui) [2]i32 {
         const m = u.theme.metrics;
-        const row_min = m.frame_top + 48 + 8;
-        const h = 2 * row_min + gap + m.field_height + gap + 2 * groupHeight(u) + gap + gap;
+        const row_min = @max(m.frame_top + 48 + 8, m.frame_top + 3 * m.small_height + 12);
+        const h = 3 * row_min + 2 * gap + m.field_height + gap + 2 * groupHeight(u) + gap + gap;
         const group_w = u.labelsWidth(&.{ "System Cache", "Processes", "Nonpaged" }) + u.textWidth(null, "999,999,999") + 28;
         const opts_w = u.checkWidth(kernel_label) + u.checkWidth(per_cpu_label) + u.labelWidth(null, speed_label) + u.popUpWidth(&speeds, 90) + 3 * gap;
         return .{ @max(2 * group_w + gap, opts_w), h };
@@ -171,6 +180,44 @@ pub const Perf = struct {
         const mh = frame(u, at.mem_graph, "Memory Usage History");
         graph.graph(cv, pal, mh, &.{.{ .history = &p.mem, .line = col.line, .fill = col.fill }}, .{});
 
+        // Load and pressure.
+        const load_in = frame(u, at.load, "Load");
+        const small = u.theme.small;
+        const sh = u.theme.metrics.small_height;
+        const load_top = load_in.y + @divTrunc(load_in.h - 3 * sh, 2);
+        for ([_][]const u8{ "1 min", "5 min", "15 min" }, s.load, 0..) |name, v, i| {
+            const y = load_top + @as(i32, @intCast(i)) * sh;
+            u.text(small, load_in.x, y, pal.black, name);
+            const t = std.fmt.bufPrint(&buf, "{d:.2}", .{v}) catch "";
+            u.text(small, load_in.x + load_in.w - ui.textWidth(small, t), y, pal.black, t);
+        }
+        const ph = frame(u, at.pressure, "Pressure Stall History");
+        if (s.pressure == null) {
+            graph.graph(cv, pal, ph, &.{}, .{});
+            u.label(ph, "This kernel does not report pressure stalls (CONFIG_PSI).", .{ .alignment = .center, .color = pal.dark_gray });
+        } else {
+            const n = graph.visible(ph, .{}, p.pressure[0].len);
+            var peak: f32 = 0;
+            for (&p.pressure) |*h| peak = @max(peak, h.peak(n));
+            const top = format.shareScale(peak);
+            graph.graph(cv, pal, ph, &.{
+                .{ .history = &p.pressure[0], .line = col.line, .fill = col.fill, .max = top },
+                .{ .history = &p.pressure[1], .line = pressure_colors[1], .max = top },
+                .{ .history = &p.pressure[2], .line = pressure_colors[2], .max = top },
+            }, .{});
+            // The scale, then a key, in the plot's top left corner.
+            const pa = graph.plotArea(ph);
+            const k = cv.clipped(pa.x, pa.y, pa.x + pa.w, pa.y + pa.h);
+            var kx = pa.x + 3;
+            const scale = std.fmt.bufPrint(&buf, "{d} %", .{@as(u32, @intFromFloat(@round(top * 100)))}) catch "";
+            k.text(small, .{ .x = kx, .y = pa.y + 1 }, pal.dark_gray, scale);
+            kx += ui.textWidth(small, scale) + 10;
+            for ([_][]const u8{ "CPU", "Memory", "I/O" }, 0..) |name, i| {
+                k.text(small, .{ .x = kx, .y = pa.y + 1 }, if (i == 0) col.line else pressure_colors[i], name);
+                kx += ui.textWidth(small, name) + 8;
+            }
+        }
+
         // The figures.
         const mem = s.mem;
         figures(u, at.groups[0], "Totals", .{
@@ -197,6 +244,10 @@ pub const Perf = struct {
         return speed_changed;
     }
 };
+
+/// The pressure lines' colours: processors in the accent, memory amber,
+/// I/O red.
+const pressure_colors = [3]ui.Color{ .hex(0x224cd6), .hex(0xe08a00), .hex(0xd02828) };
 
 fn cpuGraph(cv: ui.Canvas, pal: *const ui.Palette, col: graph.Colors, r: Rect, busy: *const graph.History, kernel: *const graph.History, show_kernel: bool) void {
     if (show_kernel) {

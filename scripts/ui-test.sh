@@ -72,21 +72,21 @@ sleep 0.5
 AMPID=$!
 sleep 1.5
 ctl capture "$ART/ui-start.png"
-# The window's place in a fresh session: the list's first row at y 150,
-# its titles at y 127 (Image Name at x 314, CPU at 552), End Process at
-# (746, 626).
+# The window's place in a fresh session: the list's first row at y 120,
+# its titles at y 97 (Image Name at x 314, CPU at 552), End Process at
+# (746, 656).
 check "the monitor is running" no "$(ended $AMPID)"
 
 # Clicking a title sorts by it, largest first for numbers.
-click 552 127
+click 552 97
 ctl capture "$ART/ui-sorted-cpu.png"
-click 552 127
-click 314 127
+click 552 97
+click 314 97
 ctl capture "$ART/ui-sorted-name.png"
 
 # End Process asks first; Return answers Yes.
-click 330 150
-click 746 626
+click 330 120
+click 746 656
 ctl capture "$ART/ui-confirm.png"
 check "End Process asks before ending" no "$(ended $VICTIM)"
 ctl key Return
@@ -97,8 +97,8 @@ check "Yes ends the process" yes "$(ended $VICTIM)"
 sh -c 'trap "" TERM; exec "$0" 300' "$TMP/!!stubborn" &
 STUBBORN=$!
 sleep 1.5
-click 330 150
-click 746 626
+click 330 120
+click 746 656
 ctl key Return
 sleep 1
 check "a process that ignores SIGTERM runs on at first" no "$(ended $STUBBORN)"
@@ -106,18 +106,18 @@ sleep 3
 check "and is killed three seconds later" yes "$(ended $STUBBORN)"
 
 # Escape cancels the dialog; the monitor itself is never killed by it.
-click 330 150
-click 746 626
+click 330 120
+click 746 656
 ctl key Escape
 sleep 0.3
 check "Escape leaves the process running" no "$(ended $AMPID)"
 ctl capture "$ART/ui-after.png"
 
 # Performance, with its options on, after some history.
-click 447 95
+click 437 67
 sleep 0.3
-click 252 447
-click 389 447
+click 252 475
+click 389 475
 sleep 12
 ctl capture "$ART/ui-performance.png"
 # Ctrl+Tab goes round to Applications.
@@ -127,12 +127,12 @@ ctl mods none
 sleep 0.3
 ctl capture "$ART/ui-ctrl-tab.png"
 # Networking and Disks, and a disk selected to have the graphs alone.
-click 527 97
+click 527 67
 sleep 2
 ctl capture "$ART/ui-networking.png"
-click 596 97
+click 596 67
 sleep 2
-click 300 566
+click 300 596
 sleep 1.2
 ctl capture "$ART/ui-disk-selected.png"
 check "the monitor is still running" no "$(ended $AMPID)"

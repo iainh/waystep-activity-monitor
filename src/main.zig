@@ -468,7 +468,7 @@ fn run(init: std.process.Init, start: ?Tab) !void {
     for (&app.apps.columns) |*col| col.width = @intFromFloat(@round(@as(f32, @floatFromInt(col.width)) * k));
 
     const min = app.minSize();
-    const size: [2]i32 = .{ @max(min[0], @as(i32, @intFromFloat(600 * k))), @max(min[1], @as(i32, @intFromFloat(600 * k))) };
+    const size: [2]i32 = .{ @max(min[0], @as(i32, @intFromFloat(600 * k))), @max(min[1], @as(i32, @intFromFloat(660 * k))) };
     app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "Activity Monitor", "waystep-activity-monitor", size[0], size[1]);
     app.win.setMinSize(min[0], min[1]);
     app.toplevels.dirty = &app.win.dirty;

@@ -297,6 +297,13 @@ pub const Sampler = struct {
     mem: Mem = .{},
     /// The most memory committed since the monitor started.
     commit_peak: u64 = 0,
+    /// The load average over 1, 5 and 15 minutes.
+    load: [3]f32 = @splat(0),
+    /// Pressure stall information: the share of the last tick in which
+    /// some task waited for a processor, memory and I/O, from the
+    /// kernel's microsecond totals. Null when the kernel has none.
+    pressure: ?[3]f32 = null,
+    pressure_total: [3]u64 = @splat(0),
     procs: std.AutoHashMapUnmanaged(i32, Proc) = .empty,
     /// Totals over the processes.
     threads: u64 = 0,
@@ -370,6 +377,9 @@ pub const Sampler = struct {
             var it = std.mem.tokenizeAny(u8, text, " \t\n");
             s.handles = std.fmt.parseInt(u64, it.next() orelse "0", 10) catch 0;
         }
+
+        if (readFile("/proc/loadavg", &s.buf)) |text| s.load = parseLoadavg(text);
+        s.readPressure();
 
         // Processes.
         var it = s.procs.valueIterator();
@@ -473,6 +483,24 @@ pub const Sampler = struct {
         }
         s.users.put(s.gpa, uid, t) catch {};
         return t;
+    }
+
+    fn readPressure(s: *Sampler) void {
+        const files = [3][*:0]const u8{ "/proc/pressure/cpu", "/proc/pressure/memory", "/proc/pressure/io" };
+        var out: [3]f32 = undefined;
+        for (files, 0..) |path, i| {
+            const total = parsePressure(readFile(path, &s.buf) orelse {
+                s.pressure = null;
+                return;
+            }) orelse {
+                s.pressure = null;
+                return;
+            };
+            const us = total -| s.pressure_total[i];
+            out[i] = if (s.primed and s.dt > 0) @floatCast(@min(1, @as(f64, @floatFromInt(us)) / (s.dt * 1e6))) else 0;
+            s.pressure_total[i] = total;
+        }
+        s.pressure = out;
     }
 
     /// Bytes a second from a counter's change over the last tick.
@@ -616,6 +644,26 @@ fn removeUnseen(comptime T: type, list: *std.ArrayList(T)) void {
     }
 }
 
+/// The 1, 5 and 15 minute load averages from /proc/loadavg.
+pub fn parseLoadavg(text: []const u8) [3]f32 {
+    var out: [3]f32 = @splat(0);
+    var f = std.mem.tokenizeAny(u8, text, " \n");
+    for (&out) |*v| v.* = std.fmt.parseFloat(f32, f.next() orelse break) catch 0;
+    return out;
+}
+
+/// The microseconds some task stalled, from a /proc/pressure file's
+/// "some" line.
+pub fn parsePressure(text: []const u8) ?u64 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "some ")) continue;
+        const at = std.mem.indexOf(u8, line, "total=") orelse return null;
+        return std.fmt.parseInt(u64, std.mem.trim(u8, line[at + 6 ..], " "), 10) catch null;
+    }
+    return null;
+}
+
 pub const NetLine = struct { name: []const u8, rx: u64, tx: u64 };
 
 /// Reads /proc/net/dev's adapters: bytes received and sent.
@@ -741,6 +789,18 @@ test "a name cut to 15 bytes is completed from the command line, a script's is k
     try testing.expectEqualStrings("update-desktop-", displayName("update-desktop-", "/usr/bin/python3\x00/usr/bin/update-desktop-database\x00"));
     try testing.expectEqualStrings("bash", displayName("bash", "/bin/bash-other\x00"));
     try testing.expectEqualStrings("kworker/0:1-eve", displayName("kworker/0:1-eve", ""));
+}
+
+test "pressure is the some line's total, and the load is three averages" {
+    const text =
+        \\some avg10=0.52 avg60=0.10 avg300=0.02 total=35350684
+        \\full avg10=0.00 avg60=0.00 avg300=0.00 total=99
+    ;
+    try testing.expectEqual(@as(?u64, 35350684), parsePressure(text));
+    try testing.expectEqual(@as(?u64, null), parsePressure("full avg10=0 total=5\n"));
+    const l = parseLoadavg("0.00 0.05 1.50 4/626 48360\n");
+    try testing.expectEqual(@as(f32, 1.5), l[2]);
+    try testing.expectEqual(@as(f32, 0.05), l[1]);
 }
 
 test "meminfo is read by name, in KiB" {

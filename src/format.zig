@@ -81,7 +81,20 @@ pub fn rateScale(peak: f64) f64 {
     return 1024 * unit;
 }
 
+/// The top of a pressure graph whose highest sample is `peak`, a share
+/// from 0 to 1: 1, 2, 5, 10, 20, 50 or 100 %.
+pub fn shareScale(peak: f32) f32 {
+    for ([_]f32{ 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 }) |m| if (peak <= m) return m;
+    return 1;
+}
+
 const testing = std.testing;
+
+test "a pressure graph's scale is a round percentage above its peak" {
+    try testing.expectEqual(@as(f32, 0.01), shareScale(0));
+    try testing.expectEqual(@as(f32, 0.05), shareScale(0.021));
+    try testing.expectEqual(@as(f32, 1), shareScale(0.7));
+}
 
 test "bytes are shown in the largest unit that keeps a figure of one or more" {
     var buf: [32]u8 = undefined;

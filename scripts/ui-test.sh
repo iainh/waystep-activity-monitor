@@ -152,6 +152,11 @@ menu
 item 9 2
 NICE=$(awk '{ s = $0; sub(/.*\) /, "", s); split(s, f, " "); print f[17] }' "/proc/$SIG/stat")
 check "Below Normal Priority sets its nice value to 5" 5 "$NICE"
+# Get Info, the last item after three separators, opens its window.
+menu
+item 11 3
+sleep 0.5
+ctl capture "$ART/ui-info.png"
 kill "$SIG"
 
 # Escape cancels the dialog; the monitor itself is never killed by it.

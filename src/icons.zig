@@ -25,6 +25,9 @@ pub const Icons = struct {
     /// and the id's last part, its window class and its command's file
     /// name. The first entry to claim a key keeps it.
     names: std.StringHashMapUnmanaged([]const u8) = .empty,
+    /// The program each desktop entry runs, by its desktop id, the id's
+    /// last part and its window class, lower case.
+    commands: std.StringHashMapUnmanaged([]const u8) = .empty,
     /// Images by icon name, and by program (an app_id or a process
     /// name), null for none; the images are kept for the program's life.
     images: std.StringHashMapUnmanaged(?*raster.Image) = .empty,
@@ -105,19 +108,33 @@ pub const Icons = struct {
             const e = parseEntry(text) orelse continue;
             const icon = a.dupe(u8, e.icon) catch continue;
             const id = fname[0 .. fname.len - ".desktop".len];
-            ic.claim(id, icon);
-            if (std.mem.lastIndexOfScalar(u8, id, '.')) |i| ic.claim(id[i + 1 ..], icon);
-            if (e.wm_class) |w| ic.claim(w, icon);
-            if (e.command) |cmd| ic.claim(cmd, icon);
+            ic.claim(&ic.names, id, icon);
+            if (std.mem.lastIndexOfScalar(u8, id, '.')) |i| ic.claim(&ic.names, id[i + 1 ..], icon);
+            if (e.wm_class) |w| ic.claim(&ic.names, w, icon);
+            if (e.command) |cmd0| {
+                ic.claim(&ic.names, cmd0, icon);
+                const cmd = a.dupe(u8, cmd0) catch continue;
+                ic.claim(&ic.commands, id, cmd);
+                if (std.mem.lastIndexOfScalar(u8, id, '.')) |i| ic.claim(&ic.commands, id[i + 1 ..], cmd);
+                if (e.wm_class) |w| ic.claim(&ic.commands, w, cmd);
+            }
         }
     }
 
-    fn claim(ic: *Icons, key: []const u8, icon: []const u8) void {
+    fn claim(ic: *Icons, map: *std.StringHashMapUnmanaged([]const u8), key: []const u8, value: []const u8) void {
         if (key.len == 0) return;
         const a = ic.arena.allocator();
         const k = std.ascii.allocLowerString(a, key) catch return;
-        const gp = ic.names.getOrPut(a, k) catch return;
-        if (!gp.found_existing) gp.value_ptr.* = icon;
+        const gp = map.getOrPut(a, k) catch return;
+        if (!gp.found_existing) gp.value_ptr.* = value;
+    }
+
+    /// The program the desktop entry for `app_id` runs, if one does.
+    pub fn commandFor(ic: *Icons, app_id: []const u8) ?[]const u8 {
+        ic.load();
+        var lower: [128]u8 = undefined;
+        const n = @min(app_id.len, lower.len);
+        return ic.commands.get(std.ascii.lowerString(lower[0..n], app_id[0..n]));
     }
 
     fn genericIcon(ic: *Icons) *raster.Image {

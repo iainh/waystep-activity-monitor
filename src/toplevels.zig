@@ -13,6 +13,7 @@ pub const Task = struct {
     title: std.ArrayList(u8) = .empty,
     app_id: std.ArrayList(u8) = .empty,
     minimized: bool = false,
+    maximized: bool = false,
     activated: bool = false,
     /// Its first `done` came, so its title is known.
     ready: bool = false,
@@ -71,6 +72,16 @@ pub const Toplevels = struct {
         const s = seat orelse return;
         if (task.minimized) c.zwlr_foreign_toplevel_handle_v1_unset_minimized(task.handle);
         c.zwlr_foreign_toplevel_handle_v1_activate(task.handle, s);
+    }
+
+    /// Minimizes `task`, or restores it when it is minimized.
+    pub fn toggleMinimized(_: *Toplevels, task: *Task) void {
+        if (task.minimized) c.zwlr_foreign_toplevel_handle_v1_unset_minimized(task.handle) else c.zwlr_foreign_toplevel_handle_v1_set_minimized(task.handle);
+    }
+
+    /// Maximizes `task`, or restores it when it is maximized.
+    pub fn toggleMaximized(_: *Toplevels, task: *Task) void {
+        if (task.maximized) c.zwlr_foreign_toplevel_handle_v1_unset_maximized(task.handle) else c.zwlr_foreign_toplevel_handle_v1_set_maximized(task.handle);
     }
 
     pub fn close(_: *Toplevels, task: *Task) void {
@@ -157,12 +168,14 @@ pub const Toplevels = struct {
         const t: *Toplevels = @ptrCast(@alignCast(data));
         const task = t.find(h) orelse return;
         task.minimized = false;
+        task.maximized = false;
         task.activated = false;
         const a = states orelse return;
         const n = a.size / @sizeOf(u32);
         const items: [*]const u32 = @ptrCast(@alignCast(a.data orelse return));
         for (items[0..n]) |s| switch (s) {
             c.ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED => task.minimized = true,
+            c.ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED => task.maximized = true,
             c.ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED => task.activated = true,
             else => {},
         };

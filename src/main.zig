@@ -17,6 +17,9 @@ const sys = @import("sys.zig");
 const format = @import("format.zig");
 const tabs = @import("tabs.zig");
 const procs_mod = @import("procs.zig");
+const Info = @import("info.zig").Info;
+const Task = @import("toplevels.zig").Task;
+const apps_mod = @import("apps.zig");
 const Procs = procs_mod.Procs;
 const Apps = @import("apps.zig").Apps;
 const Perf = @import("perf.zig").Perf;
@@ -39,6 +42,8 @@ const Dialog = union(enum) {
     message: struct { title: []const u8, text: []const u8 },
     /// The Processes tab's columns, as they will be on OK.
     columns: [procs_mod.column_count]bool,
+    /// Get Info, in `App.info`.
+    info,
 };
 
 /// How long a process asked to end has before it is made to.
@@ -53,6 +58,8 @@ pub const App = struct {
     procs: Procs = .{},
     apps: Apps = .{},
     icons: @import("icons.zig").Icons = .{},
+    /// The open Get Info window's process.
+    info: ?*Info = null,
     perf: Perf = .{},
     net: Net = .{},
     disks: Disks = .{},
@@ -125,11 +132,19 @@ pub const App = struct {
         _ = tabs.tabs(u, "tab", body, &tab_titles, &app.tab);
         const area = tabs.content(u, body);
         switch (@as(Tab, @enumFromInt(app.tab))) {
-            .applications => switch (app.apps.pass(u, area, app.toplevels.available())) {
+            .applications => switch (app.apps.pass(u, area, &app.toplevels)) {
                 .none => {},
                 .end => |t| app.toplevels.close(t),
                 .switch_to => |t| app.toplevels.activate(t, app.win.seat),
                 .new_task => app.openNewTask(),
+                .minimize => |t| app.toplevels.toggleMinimized(t),
+                .maximize => |t| app.toplevels.toggleMaximized(t),
+                .go_to => |t| if (app.taskProcess(t, "Go To Process")) |p| {
+                    app.procs.reveal(p, &app.sampler);
+                    app.tab = @intFromEnum(Tab.processes);
+                    u.changed = true;
+                },
+                .info => |t| if (app.taskProcess(t, "Get Info")) |p| app.openInfo(p),
             },
             .processes => switch (app.procs.pass(u, area)) {
                 .none => {},
@@ -149,6 +164,7 @@ pub const App = struct {
                 .signal => |sg| app.signalProcess(sg.proc, sg.sig, sg.name),
                 .nice => |n| app.setPriority(n.proc, n.nice),
                 .refilter => app.procs.refresh(&app.sampler),
+                .info => |p| app.openInfo(p),
                 .select_columns => {
                     app.dialog = .{ .columns = app.procs.shown };
                     u.changed = true;
@@ -225,8 +241,44 @@ pub const App = struct {
         app.ui.changed = true;
     }
 
+    fn openInfo(app: *App, p: sys.Proc) void {
+        if (app.info) |i| i.destroy();
+        app.info = Info.create(p, &app.sampler) catch {
+            app.info = null;
+            return;
+        };
+        app.dialog = .info;
+        app.ui.changed = true;
+    }
+
+    /// The process that owns window `t`, else a message that none could
+    /// be found, titled `title`.
+    fn taskProcess(app: *App, t: *const Task, title: []const u8) ?sys.Proc {
+        const id = t.app_id.items;
+        if (apps_mod.processFor(id, &app.sampler, app.icons.commandFor(id))) |p| return p;
+        app.showMessage(title, "No process could be found for \"{s}\". The desktop does not say which process owns a window, and no process is named after its application ID, \"{s}\".", .{ t.name(), id });
+        return null;
+    }
+
     fn dialogPass(app: *App) !void {
         const u = &app.ui;
+        if (app.dialog == .info) {
+            const info = app.info.?;
+            switch (info.pass(u, app.win.width, app.win.height)) {
+                .none => {},
+                .refresh => {
+                    info.load(&app.sampler);
+                    u.changed = true;
+                },
+                .close => {
+                    info.destroy();
+                    app.info = null;
+                    app.dialog = .none;
+                    u.changed = true;
+                },
+            }
+            return;
+        }
         const m = u.theme.metrics;
         const bh = m.button_height;
         const bw = u.buttonWidth("Cancel", 84);
@@ -236,7 +288,7 @@ pub const App = struct {
         var title: []const u8 = "";
         var text: []const u8 = "";
         switch (app.dialog) {
-            .none => return,
+            .none, .info => return,
             .new_task => {
                 title = "Create New Task";
                 text = "Type the name of a program or command, and WayStep will start it for you.";
@@ -317,7 +369,7 @@ pub const App = struct {
                 if (u.button(Id.of("dlg-ok", 0), .{ .x = right - 2 * bw - 8, .y = by, .w = bw, .h = bh }, "OK", .{})) ok = true;
                 if (u.button(Id.of("dlg-cancel", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "Cancel", .{})) cancel = true;
             },
-            .none => unreachable,
+            .none, .info => unreachable,
         }
         if (u.event == .key) switch (u.event.key.key) {
             .escape => cancel = true,
@@ -621,6 +673,8 @@ test {
     _ = @import("format.zig");
     _ = @import("procs.zig");
     _ = @import("icons.zig");
+    _ = @import("info.zig");
+    _ = @import("apps.zig");
     _ = @import("perf.zig");
     _ = @import("net.zig");
     _ = @import("devices.zig");

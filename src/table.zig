@@ -257,3 +257,27 @@ fn scrollSideways(u: *Ui, comptime name: []const u8, r: Rect, st: *State, shown:
         ui.paintScroller(u.canvas(), &u.theme.palette, r, .horizontal, st.left, shown, total, held);
     }
 }
+
+/// Opens a menu of `titles`, an empty title a separator, just off the
+/// pointer, so the release that ends the click is not on an item, and
+/// inside a window `window_width` wide. `checked` has a check mark
+/// beside it; null for none.
+pub fn openMenu(u: *Ui, id: Id, titles: []const []const u8, checked: ?usize, window_width: i32) !void {
+    if (u.menu != null) return;
+    const f = u.theme.fonts.normal;
+    var w: i32 = 0;
+    for (titles) |t| w = @max(w, ui.textWidth(f, t));
+    w += 22 + 16;
+    const ih = u.theme.metrics.field_height;
+    const h = Ui.menuHeight(ih, titles);
+    var x = u.pointer.x + 1;
+    var y = u.pointer.y + 1;
+    const wh = u.window_height orelse std.math.maxInt(i32) / 2;
+    if (y + h > wh) y = @max(0, u.pointer.y - h - 1);
+    if (window_width > 0 and x + w > window_width) x = @max(0, u.pointer.x - w - 1);
+    // An index past the last item marks none.
+    var m: Ui.Menu = .{ .id = id, .rect = .{ .x = x, .y = y, .w = w, .h = ih }, .selected = checked orelse titles.len };
+    try m.items.ensureTotalCapacity(u.gpa, titles.len);
+    for (titles) |t| m.items.appendAssumeCapacity(try u.gpa.dupe(u8, t));
+    u.menu = m;
+}

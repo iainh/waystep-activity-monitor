@@ -30,6 +30,8 @@ pub const Action = union(enum) {
     signal: struct { proc: sys.Proc, sig: c_int, name: []const u8 },
     nice: struct { proc: sys.Proc, nice: i8 },
     select_columns,
+    /// Get Info on a process.
+    info: sys.Proc,
     /// My processes was turned on or off: the rows are taken again.
     refilter,
 };
@@ -60,11 +62,13 @@ const MenuItem = union(enum) {
     kill,
     signal: struct { sig: c_int, title: []const u8 },
     priority: usize,
+    info,
     separator,
 
     fn title(m: MenuItem) []const u8 {
         return switch (m) {
             .separator => "",
+            .info => "Get Info...",
             .end => "End Process",
             .end_tree => "End Process Tree",
             .kill => "Kill Now",
@@ -260,6 +264,15 @@ pub const Procs = struct {
         @memcpy(p.rows.items, p.ordered.items);
     }
 
+    /// Selects `proc` and scrolls to it, showing every user's processes
+    /// if it is another's.
+    pub fn reveal(p: *Procs, proc: sys.Proc, s: *const sys.Sampler) void {
+        if (p.mine_only and proc.uid != p.my_uid) p.mine_only = false;
+        p.selected = .{ .pid = proc.pid, .start = proc.start };
+        p.refresh(s);
+        if (p.state.list.selected) |i| p.state.list.top = i -| 3;
+    }
+
     pub fn depth(p: *const Procs, row: usize) u16 {
         return if (row < p.depths.items.len) p.depths.items[row] else 0;
     }
@@ -367,32 +380,14 @@ pub const Procs = struct {
             items[n] = .{ .priority = i };
             n += 1;
         }
-        const f = u.theme.fonts.normal;
-        var w: i32 = 0;
+        items[n] = .separator;
+        n += 1;
+        items[n] = .info;
+        n += 1;
         var titles: [16][]const u8 = undefined;
-        for (items[0..n], 0..) |it, i| {
-            titles[i] = it.title();
-            w = @max(w, ui.textWidth(f, titles[i]));
-        }
-        w += 22 + 16;
-        const ih = u.theme.metrics.field_height;
-        const h = Ui.menuHeight(ih, titles[0..n]);
-        // Just off the pointer, so the release that ends the click is
-        // not on an item; inside the window.
-        var x = u.pointer.x + 1;
-        var y = u.pointer.y + 1;
-        const wh = u.window_height orelse std.math.maxInt(i32) / 2;
-        if (y + h > wh) y = @max(0, u.pointer.y - h - 1);
-        if (p.window_width > 0 and x + w > p.window_width) x = @max(0, u.pointer.x - w - 1);
-        var m: Ui.Menu = .{
-            .id = menu_id,
-            .rect = .{ .x = x, .y = y, .w = w, .h = ih },
-            // The check mark beside the priority it has now.
-            .selected = first_priority + priorityOf(proc.nice),
-        };
-        try m.items.ensureTotalCapacity(u.gpa, n);
-        for (items[0..n]) |it| m.items.appendAssumeCapacity(try u.gpa.dupe(u8, it.title()));
-        u.menu = m;
+        for (items[0..n], 0..) |it, i| titles[i] = it.title();
+        // The check mark beside the priority it has now.
+        try table.openMenu(u, menu_id, titles[0..n], first_priority + priorityOf(proc.nice), p.window_width);
         p.menu_items = items;
         p.menu_len = n;
         p.menu_proc = proc;
@@ -413,6 +408,7 @@ pub const Procs = struct {
             .kill => .{ .kill = proc },
             .signal => |sg| .{ .signal = .{ .proc = proc, .sig = sg.sig, .name = sg.title } },
             .priority => |i| .{ .nice = .{ .proc = proc, .nice = priorities[i].nice } },
+            .info => .{ .info = proc },
             .separator => .none,
         };
     }

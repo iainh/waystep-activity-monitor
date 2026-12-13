@@ -111,6 +111,9 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
             u.changed = true;
         }
         if (u.released(Id.of(name ++ ".edge", i))) st.resizing = null;
+        // The resizing pointer over an edge, and all through its drag.
+        const edge_id = Id.of(name ++ ".edge", i);
+        if (u.active == edge_id or (u.active == null and u.menu == null and clip(edge, titles).contains(u.pointer))) u.cursor = .col_resize;
         const title_id = Id.of(name ++ ".title", i);
         _ = u.pressIn(title_id, clip(.{ .x = face.x, .y = face.y, .w = face.w - edge_grab, .h = face.h }, titles));
         const held = u.active == title_id and face.contains(u.pointer);

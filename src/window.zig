@@ -74,6 +74,9 @@ pub const Window = struct {
     keymap: ?*c.struct_xkb_keymap = null,
     xkb_state: ?*c.struct_xkb_state = null,
     mods: Mods = .{},
+    /// The pointer's shape, set with the serial of its last enter.
+    cursor: ui.Context.Cursor = .default,
+    enter_serial: u32 = 0,
     pointer_x: i32 = 0,
     pointer_y: i32 = 0,
     scroll_acc: f64 = 0,
@@ -220,6 +223,17 @@ pub const Window = struct {
                 wa.ready(w.handler.ctx);
             };
         }
+    }
+
+    /// Shows `shape` while the pointer is over the window.
+    pub fn setCursor(w: *Window, shape: ui.Context.Cursor) void {
+        if (shape == w.cursor) return;
+        w.cursor = shape;
+        const d = w.cursor_device orelse return;
+        c.wp_cursor_shape_device_v1_set_shape(d, w.enter_serial, switch (shape) {
+            .default => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT,
+            .col_resize => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_COL_RESIZE,
+        });
     }
 
     pub fn redraw(w: *Window) void {
@@ -485,6 +499,8 @@ pub const Window = struct {
 
     fn onPointerEnter(data: ?*anyopaque, _: ?*c.struct_wl_pointer, serial: u32, _: ?*c.struct_wl_surface, x: c.wl_fixed_t, y: c.wl_fixed_t) callconv(.c) void {
         const w: *Window = @ptrCast(@alignCast(data));
+        w.enter_serial = serial;
+        w.cursor = .default;
         if (w.cursor_device) |d| c.wp_cursor_shape_device_v1_set_shape(d, serial, c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
         w.pointer_x = w.fixed(x);
         w.pointer_y = w.fixed(y);

@@ -270,6 +270,8 @@ pub const App = struct {
     /// be drawn over the dialog.
     fn dialogFrame(app: *App, r: Rect) void {
         const u = &app.ui;
+        // What lies under the dialog cannot be resized.
+        u.cursor = .default;
         if (!u.painting()) return;
         if (app.paint_to) |p| {
             p.flush(null);
@@ -507,6 +509,7 @@ pub const App = struct {
         app.ui.begin(.none, p.surface());
         app.pass() catch |e| std.log.err("drawing the window: {t}", .{e});
         app.ui.end();
+        app.win.setCursor(app.ui.cursor);
         app.ui.changed = false;
         return app.dialog_rect;
     }
@@ -536,6 +539,7 @@ pub const App = struct {
         u.begin(e, null);
         app.pass() catch |err| std.log.err("handling input: {t}", .{err});
         u.end();
+        app.win.setCursor(u.cursor);
         if (u.changed or e != .motion) app.win.redraw();
         u.changed = false;
     }

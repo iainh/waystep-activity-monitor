@@ -17,6 +17,8 @@
 #include <sys/timerfd.h>
 #include <sys/eventfd.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <pthread.h>
 #include <linux/input-event-codes.h>
 #include <wayland-client.h>

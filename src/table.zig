@@ -5,6 +5,7 @@
 //! list's scroller shows.
 
 const std = @import("std");
+const c = @import("c");
 const toolkit = @import("toolkit");
 const ui = toolkit.ui;
 const Ui = ui.Context;
@@ -33,6 +34,9 @@ pub const Result = struct {
     list: Ui.ListResult = .{},
     /// The sort changed: the caller sorts its rows again.
     sorted: bool = false,
+    /// A right press on a row selected it: the caller may show a menu
+    /// for it at the pointer.
+    context: bool = false,
 };
 
 /// How tall the header is.
@@ -154,6 +158,22 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
             }
         }
     };
+    // A right press selects the row under it, as the list does a left.
+    if (u.event == .press and u.event.press.button == c.BTN_RIGHT) {
+        const inner = lr.inset(2).cutLeft(sw);
+        if (inner.contains(u.pointer)) {
+            const row = @min(st.list.top, count) + @as(usize, @intCast(@divTrunc(u.pointer.y - inner.y, row_h)));
+            if (row < count) {
+                st.list.selected = row;
+                res.context = true;
+                res.list.clicked = true;
+                u.event = .none;
+                u.changed = true;
+            }
+        }
+    }
+    const context = res.context;
     res.list = u.list(Id.of(name, 0), lr, count, &st.list, Rows{ .u = u, .columns = columns, .cells = cells }, .{});
+    if (context) res.list.clicked = true;
     return res;
 }

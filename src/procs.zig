@@ -1,10 +1,13 @@
 //! The Processes tab: every process with its name, user, PID, share of the
 //! processors, processor time and memory, sorted by any column, as a
 //! list or as a tree of parents and children, with End Process and End
-//! Process Tree. The selection follows its process as the rows are
-//! sorted and refreshed, and goes when the process ends.
+//! Process Tree. A right click on a process opens a menu to end, kill,
+//! suspend, resume, hang up or interrupt it, or set its priority. The
+//! selection follows its process as the rows are sorted and refreshed,
+//! and goes when the process ends.
 
 const std = @import("std");
+const c = @import("c");
 const toolkit = @import("toolkit");
 const ui = toolkit.ui;
 const Ui = ui.Context;
@@ -20,7 +23,50 @@ pub const Action = union(enum) {
     none,
     end: sys.Proc,
     end_tree: sys.Proc,
+    kill: sys.Proc,
+    signal: struct { proc: sys.Proc, sig: c_int, name: []const u8 },
+    nice: struct { proc: sys.Proc, nice: i8 },
 };
+
+/// Task Manager's priorities, as nice values.
+pub const priorities = [_]struct { title: []const u8, nice: i8 }{
+    .{ .title = "High Priority", .nice = -10 },
+    .{ .title = "Above Normal Priority", .nice = -5 },
+    .{ .title = "Normal Priority", .nice = 0 },
+    .{ .title = "Below Normal Priority", .nice = 5 },
+    .{ .title = "Low Priority", .nice = 19 },
+};
+
+/// The priority nearest a nice value: each level takes the values
+/// nearer it than its neighbours.
+pub fn priorityOf(nice: i8) usize {
+    var best: usize = 0;
+    for (priorities, 0..) |pr, i| {
+        if (@abs(@as(i32, nice) - pr.nice) < @abs(@as(i32, nice) - priorities[best].nice)) best = i;
+    }
+    return best;
+}
+
+/// What a process's menu can do.
+const MenuItem = union(enum) {
+    end,
+    end_tree,
+    kill,
+    signal: struct { sig: c_int, title: []const u8 },
+    priority: usize,
+
+    fn title(m: MenuItem) []const u8 {
+        return switch (m) {
+            .end => "End Process",
+            .end_tree => "End Process Tree",
+            .kill => "Kill Now",
+            .signal => |sg| sg.title,
+            .priority => |i| priorities[i].title,
+        };
+    }
+};
+
+const menu_id = Id.of("proc-menu", 0);
 
 pub const Column = enum { name, user, pid, cpu, time, mem };
 
@@ -47,6 +93,15 @@ pub const Procs = struct {
     links: std.ArrayList(Links) = .empty,
     stack: std.ArrayList(struct { i: u32, depth: u16 }) = .empty,
     ordered: std.ArrayList(sys.Proc) = .empty,
+    /// The process the open menu is for, and its items.
+    menu_proc: ?sys.Proc = null,
+    menu_items: [16]MenuItem = undefined,
+    menu_len: usize = 0,
+    /// Processes that must not be suspended, as nothing could resume
+    /// them from the desktop: the monitor and the compositor.
+    keep_running: [2]i32 = .{ -1, -1 },
+    /// The window's width, to keep the menu inside it.
+    window_width: i32 = 0,
 
     const none = std.math.maxInt(u32);
     const Links = struct { first: u32 = none, last: u32 = none, next: u32 = none, done: bool = false };
@@ -192,9 +247,88 @@ pub const Procs = struct {
         return &p.rows.items[i];
     }
 
+    /// Opens the menu for `proc` at the pointer.
+    fn openMenu(p: *Procs, u: *Ui, proc: sys.Proc) !void {
+        if (u.menu != null) return;
+        var items: [16]MenuItem = undefined;
+        var n: usize = 0;
+        items[n] = .end;
+        n += 1;
+        if (proc.pid != 1) {
+            items[n] = .end_tree;
+            n += 1;
+        }
+        items[n] = .kill;
+        n += 1;
+        const stopped = proc.state == 'T' or proc.state == 't';
+        if (stopped) {
+            items[n] = .{ .signal = .{ .sig = c.SIGCONT, .title = "Resume" } };
+            n += 1;
+        } else if (std.mem.indexOfScalar(i32, &p.keep_running, proc.pid) == null) {
+            items[n] = .{ .signal = .{ .sig = c.SIGSTOP, .title = "Suspend" } };
+            n += 1;
+        }
+        items[n] = .{ .signal = .{ .sig = c.SIGHUP, .title = "Hang Up (Reload)" } };
+        n += 1;
+        items[n] = .{ .signal = .{ .sig = c.SIGINT, .title = "Interrupt" } };
+        n += 1;
+        const first_priority = n;
+        for (0..priorities.len) |i| {
+            items[n] = .{ .priority = i };
+            n += 1;
+        }
+        const f = u.theme.fonts.normal;
+        var w: i32 = 0;
+        for (items[0..n]) |it| w = @max(w, ui.textWidth(f, it.title()));
+        w += 22 + 16;
+        const ih = u.theme.metrics.field_height;
+        const h = ih * @as(i32, @intCast(n));
+        // Just off the pointer, so the release that ends the click is
+        // not on an item; inside the window.
+        var x = u.pointer.x + 1;
+        var y = u.pointer.y + 1;
+        const wh = u.window_height orelse std.math.maxInt(i32) / 2;
+        if (y + h > wh) y = @max(0, u.pointer.y - h - 1);
+        if (p.window_width > 0 and x + w > p.window_width) x = @max(0, u.pointer.x - w - 1);
+        var m: Ui.Menu = .{
+            .id = menu_id,
+            .rect = .{ .x = x, .y = y, .w = w, .h = ih },
+            // The check mark beside the priority it has now.
+            .selected = first_priority + priorityOf(proc.nice),
+        };
+        try m.items.ensureTotalCapacity(u.gpa, n);
+        for (items[0..n]) |it| m.items.appendAssumeCapacity(try u.gpa.dupe(u8, it.title()));
+        u.menu = m;
+        p.menu_items = items;
+        p.menu_len = n;
+        p.menu_proc = proc;
+    }
+
+    /// The action for the menu's choice, if one was made.
+    fn menuChoice(p: *Procs, u: *Ui) Action {
+        if (u.measuring) return .none;
+        const ch = u.chosen orelse return .none;
+        if (ch.id != menu_id) return .none;
+        u.chosen = null;
+        const proc = p.menu_proc orelse return .none;
+        p.menu_proc = null;
+        if (ch.index >= p.menu_len) return .none;
+        return switch (p.menu_items[ch.index]) {
+            .end => .{ .end = proc },
+            .end_tree => .{ .end_tree = proc },
+            .kill => .{ .kill = proc },
+            .signal => |sg| .{ .signal = .{ .proc = proc, .sig = sg.sig, .name = sg.title } },
+            .priority => |i| .{ .nice = .{ .proc = proc, .nice = priorities[i].nice } },
+        };
+    }
+
     /// The tab's contents in `area`: what to end, when End Process or End
-    /// Process Tree is clicked, or Delete or Shift+Delete pressed.
+    /// Process Tree is clicked, or Delete or Shift+Delete pressed, or what
+    /// was chosen in a process's menu.
     pub fn pass(p: *Procs, u: *Ui, area: Rect) Action {
+        p.window_width = area.x + area.w + area.x;
+        const chosen = p.menuChoice(u);
+        if (chosen != .none) return chosen;
         const bh = u.theme.metrics.button_height;
         const label = "End Process";
         const tree_label = "End Process Tree";
@@ -206,6 +340,9 @@ pub const Procs = struct {
         if (res.sorted) p.sort();
         if (res.list.clicked) if (p.selection()) |s| {
             p.selected = .{ .pid = s.pid, .start = s.start };
+        };
+        if (res.context) if (p.selection()) |s| {
+            if (s.pid != sys.idle_pid) p.openMenu(u, s.*) catch {};
         };
         const y = area.y + area.h - bh;
         if (u.checkBox(Id.of("show-tree", 0), .{ .x = area.x, .y = y, .w = u.checkWidth(show_tree), .h = bh }, show_tree, &p.tree)) {
@@ -227,6 +364,16 @@ pub const Procs = struct {
         return action;
     }
 };
+
+test "a nice value is shown as the nearest of Task Manager's priorities" {
+    try std.testing.expectEqualStrings("High Priority", priorities[priorityOf(-20)].title);
+    try std.testing.expectEqualStrings("High Priority", priorities[priorityOf(-8)].title);
+    try std.testing.expectEqualStrings("Above Normal Priority", priorities[priorityOf(-7)].title);
+    try std.testing.expectEqualStrings("Normal Priority", priorities[priorityOf(2)].title);
+    try std.testing.expectEqualStrings("Below Normal Priority", priorities[priorityOf(3)].title);
+    try std.testing.expectEqualStrings("Below Normal Priority", priorities[priorityOf(12)].title);
+    try std.testing.expectEqualStrings("Low Priority", priorities[priorityOf(13)].title);
+}
 
 test "rows sort by a column either way, ties by PID, and the selection follows its process" {
     var p: Procs = .{};

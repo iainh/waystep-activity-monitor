@@ -33,8 +33,8 @@ const tab_titles = [_][]const u8{ "Applications", "Processes", "Performance", "N
 const Dialog = union(enum) {
     none,
     new_task,
-    /// Ending a process, or it and every process under it.
-    confirm_end: struct { proc: sys.Proc, tree: bool },
+    /// Ending a process, it and every process under it, or killing it.
+    confirm_end: struct { proc: sys.Proc, how: enum { term, tree, kill } },
     message: struct { title: []const u8, text: []const u8 },
 };
 
@@ -130,14 +130,20 @@ pub const App = struct {
             .processes => switch (app.procs.pass(u, area)) {
                 .none => {},
                 .end => |p| {
-                    app.dialog = .{ .confirm_end = .{ .proc = p, .tree = false } };
+                    app.dialog = .{ .confirm_end = .{ .proc = p, .how = .term } };
                     u.changed = true;
                 },
                 .end_tree => |p| {
                     app.procs.descendants(p, &app.tree) catch {};
-                    app.dialog = .{ .confirm_end = .{ .proc = p, .tree = true } };
+                    app.dialog = .{ .confirm_end = .{ .proc = p, .how = .tree } };
                     u.changed = true;
                 },
+                .kill => |p| {
+                    app.dialog = .{ .confirm_end = .{ .proc = p, .how = .kill } };
+                    u.changed = true;
+                },
+                .signal => |sg| app.signalProcess(sg.proc, sg.sig, sg.name),
+                .nice => |n| app.setPriority(n.proc, n.nice),
             },
             .performance => if (try app.perf.pass(u, area, &app.sampler)) app.setSpeed(),
             .networking => app.net.pass(u, area),
@@ -229,10 +235,11 @@ pub const App = struct {
                 title = "Task Manager Warning";
                 const p = e.proc;
                 const others = app.tree.items.len -| 1;
-                text = if (!e.tree)
-                    std.fmt.bufPrint(&app.message_buf, "WARNING: Ending \"{s}\" (PID {d}) can lose unsaved data and make the system unstable. Are you sure you want to end it?", .{ p.name(), p.pid }) catch ""
-                else
-                    std.fmt.bufPrint(&app.message_buf, "WARNING: Ending the tree of \"{s}\" (PID {d}) ends it and the {d} process{s} it started, and can lose unsaved data and make the system unstable. Are you sure you want to end them?", .{ p.name(), p.pid, others, if (others == 1) "" else "es" }) catch "";
+                text = switch (e.how) {
+                    .term => std.fmt.bufPrint(&app.message_buf, "WARNING: Ending \"{s}\" (PID {d}) can lose unsaved data and make the system unstable. Are you sure you want to end it?", .{ p.name(), p.pid }) catch "",
+                    .kill => std.fmt.bufPrint(&app.message_buf, "WARNING: Killing \"{s}\" (PID {d}) ends it at once, with no chance to save its data or clean up. Are you sure you want to kill it?", .{ p.name(), p.pid }) catch "",
+                    .tree => std.fmt.bufPrint(&app.message_buf, "WARNING: Ending the tree of \"{s}\" (PID {d}) ends it and the {d} process{s} it started, and can lose unsaved data and make the system unstable. Are you sure you want to end them?", .{ p.name(), p.pid, others, if (others == 1) "" else "es" }) catch "",
+                };
             },
             .message => |msg| {
                 title = msg.title;
@@ -297,7 +304,11 @@ pub const App = struct {
             u.changed = true;
             switch (d) {
                 .new_task => app.newTask(),
-                .confirm_end => |e| if (e.tree) app.endTree(e.proc) else app.endProcess(e.proc),
+                .confirm_end => |e| switch (e.how) {
+                    .term => app.endProcess(e.proc),
+                    .tree => app.endTree(e.proc),
+                    .kill => app.signalProcess(e.proc, c.SIGKILL, "Kill"),
+                },
                 else => {},
             }
         }
@@ -347,6 +358,27 @@ pub const App = struct {
         app.killLater(app.tree.items);
         if (me != null) sys.end(self, false) catch {};
         if (denied > 0) app.showMessage("Unable to Terminate Process", "{d} of the {d} processes in the tree of \"{s}\" (PID {d}) could not be ended. Access is denied.", .{ denied, app.tree.items.len, root.name(), root.pid });
+        app.sampleNow();
+    }
+
+    /// Sends `sig` to `p`, if it is still the process it was.
+    fn signalProcess(app: *App, p: sys.Proc, sig: c_int, what: []const u8) void {
+        if (!sys.alive(p.pid, p.start)) return;
+        sys.signal(p.pid, sig) catch |e| switch (e) {
+            error.NoSuchProcess => {},
+            error.AccessDenied => app.showMessage("Unable to Signal Process", "{s} could not be done to \"{s}\" (PID {d}). Access is denied.", .{ what, p.name(), p.pid }),
+            error.Failed => app.showMessage("Unable to Signal Process", "{s} could not be done to \"{s}\" (PID {d}).", .{ what, p.name(), p.pid }),
+        };
+        app.sampleNow();
+    }
+
+    fn setPriority(app: *App, p: sys.Proc, nice: i8) void {
+        if (!sys.alive(p.pid, p.start)) return;
+        sys.setNice(p.pid, nice) catch |e| switch (e) {
+            error.NoSuchProcess => {},
+            error.AccessDenied => app.showMessage("Unable to Change Priority", "The priority of \"{s}\" (PID {d}) could not be changed. Access is denied: raising a priority needs administrator rights (CAP_SYS_NICE), and only your own processes can be lowered.", .{ p.name(), p.pid }),
+            error.Failed => app.showMessage("Unable to Change Priority", "The priority of \"{s}\" (PID {d}) could not be changed.", .{ p.name(), p.pid }),
+        };
         app.sampleNow();
     }
 
@@ -409,6 +441,14 @@ pub const App = struct {
         app.sampleNow();
     }
 };
+
+/// The compositor's PID, from the Wayland socket's peer, or -1.
+fn compositorPid(display: *c.struct_wl_display) i32 {
+    var cred: c.struct_ucred = undefined;
+    var len: c.socklen_t = @sizeOf(c.struct_ucred);
+    if (c.getsockopt(c.wl_display_get_fd(display), c.SOL_SOCKET, c.SO_PEERCRED, &cred, &len) != 0) return -1;
+    return cred.pid;
+}
 
 /// The program a command runs: its first word.
 fn firstWord(cmd: []const u8) []const u8 {
@@ -516,6 +556,7 @@ fn run(init: std.process.Init, start: ?Tab) !void {
     app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "Activity Monitor", "waystep-activity-monitor", size[0], size[1]);
     app.win.setMinSize(min[0], min[1]);
     app.toplevels.dirty = &app.win.dirty;
+    app.procs.keep_running = .{ c.getpid(), compositorPid(app.win.display) };
     app.toplevels.bind(app.win.registry, app.win.toplevel_manager_name, app.win.toplevel_manager_version);
     _ = c.wl_display_roundtrip(app.win.display);
     app.apps.refresh(&app.toplevels);

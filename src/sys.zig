@@ -177,6 +177,8 @@ pub const Stat = struct {
     utime: u64,
     stime: u64,
     threads: u32,
+    /// From -20, first served, to 19.
+    nice: i8,
     /// When it started, in clock ticks since boot: with the PID, names
     /// one process, as PIDs are used again.
     start: u64,
@@ -206,6 +208,7 @@ pub fn parseProcStat(text: []const u8) ?Stat {
         .utime = int.of(u64, v[11]),
         .stime = int.of(u64, v[12]),
         .threads = int.of(u32, v[17]),
+        .nice = @intCast(std.math.clamp(int.of(i32, v[16]), -20, 19)),
         .start = int.of(u64, v[19]),
         .rss = @intCast(@max(0, int.of(i64, v[21]))),
     };
@@ -261,6 +264,10 @@ pub const Proc = struct {
     /// KiB in memory.
     mem_kb: u64 = 0,
     threads: u32 = 0,
+    /// Its state, as ps shows it: R running, S sleeping, D waiting on a
+    /// device, T stopped, Z a zombie; and its nice value.
+    state: u8 = 'R',
+    nice: i8 = 0,
     /// The user it runs as: the owner of its /proc directory, which
     /// follows its effective user.
     uid: u32 = std.math.maxInt(u32),
@@ -444,6 +451,8 @@ pub const Sampler = struct {
             proc.ppid = st.ppid;
             proc.mem_kb = st.rss * s.page_kb;
             proc.threads = st.threads;
+            proc.state = st.state;
+            proc.nice = st.nice;
             proc.seen = true;
             var ds: c.struct_stat = undefined;
             if (recheck and c.fstatat(c.dirfd(dir), @ptrCast(&ent.*.d_name), &ds, 0) == 0 and ds.st_uid != proc.uid) {
@@ -718,11 +727,30 @@ pub fn parseDiskstats(text: []const u8, out: []DiskLine) usize {
 
 /// Ends process `pid` as Task Manager's End Process does: asks it to
 /// end (SIGTERM); `kill` makes it (SIGKILL).
-pub fn end(pid: i32, kill: bool) error{ AccessDenied, NoSuchProcess, Failed }!void {
+pub fn end(pid: i32, kill: bool) Error!void {
+    return signal(pid, if (kill) c.SIGKILL else c.SIGTERM);
+}
+
+pub const Error = error{ AccessDenied, NoSuchProcess, Failed };
+
+/// Sends signal `sig` to process `pid`.
+pub fn signal(pid: i32, sig: c_int) Error!void {
     if (pid <= 0) return error.AccessDenied;
-    if (c.kill(pid, if (kill) c.SIGKILL else c.SIGTERM) == 0) return;
+    if (c.kill(pid, sig) == 0) return;
+    return errnoError();
+}
+
+/// Sets process `pid`'s nice value. Lowering it, to be served sooner,
+/// needs CAP_SYS_NICE or room under RLIMIT_NICE.
+pub fn setNice(pid: i32, nice: i8) Error!void {
+    if (pid <= 0) return error.AccessDenied;
+    if (c.setpriority(c.PRIO_PROCESS, @intCast(pid), nice) == 0) return;
+    return errnoError();
+}
+
+fn errnoError() Error {
     return switch (std.c._errno().*) {
-        c.EPERM => error.AccessDenied,
+        c.EPERM, c.EACCES => error.AccessDenied,
         c.ESRCH => error.NoSuchProcess,
         else => error.Failed,
     };
@@ -770,7 +798,7 @@ test "use counts waiting for the disk as idle, and the kernel's share apart" {
 }
 
 test "a process's stat line is read past a name with spaces and parentheses" {
-    const line = "1234 (Web (Content) x) S 1000 1234 1234 0 -1 4194560 500 0 0 0 250 75 0 0 20 0 7 0 98765 123456789 3000 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0\n";
+    const line = "1234 (Web (Content) x) S 1000 1234 1234 0 -1 4194560 500 0 0 0 250 75 0 0 25 5 7 0 98765 123456789 3000 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0\n";
     const st = parseProcStat(line).?;
     try testing.expectEqualStrings("Web (Content) x", st.comm);
     try testing.expectEqual(@as(u8, 'S'), st.state);
@@ -778,6 +806,7 @@ test "a process's stat line is read past a name with spaces and parentheses" {
     try testing.expectEqual(@as(u64, 250), st.utime);
     try testing.expectEqual(@as(u64, 75), st.stime);
     try testing.expectEqual(@as(u32, 7), st.threads);
+    try testing.expectEqual(@as(i8, 5), st.nice);
     try testing.expectEqual(@as(u64, 98765), st.start);
     try testing.expectEqual(@as(u64, 3000), st.rss);
     try testing.expect(parseProcStat("1 (x) S 0 0") == null);

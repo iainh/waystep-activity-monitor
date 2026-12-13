@@ -2,8 +2,9 @@
 # Drives the activity monitor in a headless WayStep: sorts the process
 # list by clicking its titles, ends a process with End Process (and one
 # that ignores SIGTERM, which is killed after three seconds), ends a
-# process and its children with End Process Tree, shows the tree, and
-# turns on the Performance tab's options.
+# process and its children with End Process Tree, shows the tree,
+# suspends, resumes and lowers the priority of a process from its menu,
+# and turns on the Performance tab's options.
 #
 # Usage: scripts/ui-test.sh
 #
@@ -46,8 +47,8 @@ fi
 TMP=${UT_TMP:?}
 OUT=$TMP/out
 : >"$OUT"
-trap 'kill $VICTIM $STUBBORN $PARENT $CHILDREN 2>/dev/null || true; cp "$TMP/am.log" "$ART/ui-am.log" 2>/dev/null || true; "$CTL" quit >/dev/null 2>&1 || true; mv "$OUT" "$TMP/result"' EXIT
-VICTIM= STUBBORN= PARENT= CHILDREN=
+trap 'kill $VICTIM $STUBBORN $PARENT $CHILDREN $SIG 2>/dev/null || true; cp "$TMP/am.log" "$ART/ui-am.log" 2>/dev/null || true; "$CTL" quit >/dev/null 2>&1 || true; mv "$OUT" "$TMP/result"' EXIT
+VICTIM= STUBBORN= PARENT= CHILDREN= SIG=
 
 check() { # check NAME EXPECTED ACTUAL
 	if [ "$2" = "$3" ]; then
@@ -127,6 +128,29 @@ ctl key Return
 sleep 0.5
 check "End Process Tree ends the parent" yes "$(ended $PARENT)"
 for c in $CHILDREN; do check "and its child $c" yes "$(ended $c)"; done
+
+# A right click opens a process's menu: Suspend, then Resume, then Below
+# Normal Priority. Its items are 22 high from just below the pointer:
+# Suspend or Resume the fourth, Below Normal Priority the tenth.
+cp "$(command -v sleep)" "$TMP/!!sig"
+"$TMP/!!sig" 300 &
+SIG=$!
+sleep 1.5
+menu() { ctl motion 330 120; ctl button 3 click; sleep 0.3; }
+item() { click 360 $((121 + 22 * $1 + 11)); }
+menu
+ctl capture "$ART/ui-menu.png"
+item 3
+check "Suspend stops the process" T "$(state $SIG)"
+menu
+ctl capture "$ART/ui-menu-stopped.png"
+item 3
+check "Resume runs it again" S "$(state $SIG)"
+menu
+item 9
+NICE=$(awk '{ s = $0; sub(/.*\) /, "", s); split(s, f, " "); print f[17] }' "/proc/$SIG/stat")
+check "Below Normal Priority sets its nice value to 5" 5 "$NICE"
+kill "$SIG"
 
 # Escape cancels the dialog; the monitor itself is never killed by it.
 click 330 120

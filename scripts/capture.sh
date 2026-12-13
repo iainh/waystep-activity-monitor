@@ -1,8 +1,10 @@
 #!/bin/sh
-# Runs the activity monitor in a headless WayStep and captures each tab,
-# at scale 1 and at scale 2.
+# Runs the activity monitor in a headless WayStep and captures each tab.
 #
-# Usage: scripts/capture.sh
+# Usage: [OUTPUTS=1024x768@2] scripts/capture.sh
+#
+# OUTPUTS is WayStep's --headless list of outputs (default 1024x768);
+# the window opens on the first.
 #
 # Needs a built WayStep beside this tree (../waystep/zig-out) and a built
 # activity monitor (zig build). Runs WayStep with a fresh HOME. Captures
@@ -27,7 +29,7 @@ if [ "${1:-}" != --inner ]; then
 	export XDG_CONFIG_DIRS=/nonexistent
 	export WAYSTEP_PKGDATADIR="$WS/zig-out/share/waystep" WAYSTEP_PKGCONFDIR="$WS/zig-out/etc/waystep"
 	env -u DISPLAY HOME="$TMP/home" AM_TMP="$TMP" timeout 120 "$WS/zig-out/bin/waystep" \
-		--headless 1024x768,1024x768@2 --system-fontconfig --no-xwayland \
+		--headless "${OUTPUTS:-1024x768}" --system-fontconfig --no-xwayland \
 		-s "exec sh '$0' --inner" >"$TMP/waystep.log" 2>&1 || true
 	if [ ! -f "$TMP/result" ]; then
 		tail -n 30 "$TMP/waystep.log" >&2

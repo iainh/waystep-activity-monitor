@@ -202,12 +202,13 @@ pub fn meter(cv: Canvas, pal: *const Palette, r: Rect, value: f32, f: *Font, tex
 }
 
 /// How many of a meter's segments fit in `h` pixels, and how many of
-/// them `value` lights: any use above nothing lights one.
+/// them `value` lights: any use shown as 1 % or more lights one, so the
+/// meter never shows use its figure does not.
 pub fn litSegments(h: i32, value: f32) struct { total: i32, lit: i32 } {
     const total = @divTrunc(h + 1, 3);
     const v = std.math.clamp(value, 0, 1);
     var lit: i32 = @intFromFloat(@round(v * @as(f32, @floatFromInt(total))));
-    if (v > 0 and lit == 0) lit = 1;
+    if (v > 0.005 and lit == 0) lit = 1;
     return .{ .total = total, .lit = lit };
 }
 
@@ -238,6 +239,8 @@ test "a meter lights its segments in proportion, and one for any use" {
     try testing.expectEqual(@as(i32, 10), litSegments(29, 0).total);
     try testing.expectEqual(@as(i32, 0), litSegments(29, 0).lit);
     try testing.expectEqual(@as(i32, 1), litSegments(29, 0.01).lit);
+    // Shown as 0 %, so nothing lit.
+    try testing.expectEqual(@as(i32, 0), litSegments(29, 0.004).lit);
     try testing.expectEqual(@as(i32, 5), litSegments(29, 0.5).lit);
     try testing.expectEqual(@as(i32, 10), litSegments(29, 1).lit);
 }

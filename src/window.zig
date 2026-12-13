@@ -41,7 +41,9 @@ pub const Input = union(enum) {
 
 /// Images scaled for the window's pictures, kept from frame to frame.
 /// Main thread only.
-var image_cache: ui.Paint.ImageCache = .{ .gpa = gpa };
+/// raster's scaler drops alpha, which drew icons' transparent parts
+/// black; the icons' own keeps it.
+var image_cache: ui.Paint.ImageCache = .{ .gpa = gpa, .scaler = @import("icons.zig").scale };
 
 pub const Window = struct {
     display: *c.struct_wl_display,

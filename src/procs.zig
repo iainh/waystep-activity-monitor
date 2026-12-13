@@ -1,10 +1,10 @@
 //! The Processes tab: every process with its name, user, PID, share of the
 //! processors, processor time and memory, sorted by any column, as a
 //! list or as a tree of parents and children, with End Process and End
-//! Process Tree. Select Columns adds each process's state, nice value,
-//! thread count and parent's PID. A right click on a process opens a
-//! menu to end, kill, suspend, resume, hang up or interrupt it, or set
-//! its priority. The selection follows its process as the rows are
+//! Process Tree. My processes hides those other users run. Select
+//! Columns adds each process's state, nice value, thread count and
+//! parent's PID. A right click on a process opens a menu to end, kill,
+//! suspend, resume, hang up or interrupt it, or set its priority. The selection follows its process as the rows are
 //! sorted and refreshed, and goes when the process ends.
 
 const std = @import("std");
@@ -30,6 +30,8 @@ pub const Action = union(enum) {
     signal: struct { proc: sys.Proc, sig: c_int, name: []const u8 },
     nice: struct { proc: sys.Proc, nice: i8 },
     select_columns,
+    /// My processes was turned on or off: the rows are taken again.
+    refilter,
 };
 
 /// Task Manager's priorities, as nice values.
@@ -125,6 +127,9 @@ pub const Procs = struct {
     hz: u64 = 100,
     /// Rows as a tree, each under its parent, siblings in the sort order.
     tree: bool = false,
+    /// Only the processes run by `my_uid`, the monitor's user.
+    mine_only: bool = false,
+    my_uid: u32 = std.math.maxInt(u32),
     /// Each row's depth in the tree; all 0 in a list.
     depths: std.ArrayList(u16) = .empty,
     /// Scratch for the tree, kept to keep its capacity.
@@ -153,7 +158,7 @@ pub const Procs = struct {
         p.rows.clearRetainingCapacity();
         p.rows.ensureTotalCapacity(gpa, s.procs.count()) catch return;
         var it = s.procs.valueIterator();
-        while (it.next()) |proc| p.rows.appendAssumeCapacity(proc.*);
+        while (it.next()) |proc| if (!p.mine_only or proc.uid == p.my_uid) p.rows.appendAssumeCapacity(proc.*);
         p.sort();
     }
 
@@ -415,14 +420,24 @@ pub const Procs = struct {
     /// The tab's contents in `area`: what to end, when End Process or End
     /// Process Tree is clicked, or Delete or Shift+Delete pressed, or what
     /// was chosen in a process's menu.
+    const end_label = "End Process";
+    const tree_label = "End Process Tree";
+    const show_tree = "Show tree";
+    const mine_label = "My processes";
+    const cols_label = "Select Columns...";
+
+    /// How wide the tab must be for its row of buttons.
+    pub fn minWidth(u: *const Ui) i32 {
+        return u.checkWidth(show_tree) + 8 + u.buttonWidth(cols_label, 100) + 8 + u.checkWidth(mine_label) + 16 +
+            u.buttonWidth(tree_label, 100) + 8 + u.buttonWidth(end_label, 100);
+    }
+
     pub fn pass(p: *Procs, u: *Ui, area: Rect) Action {
         p.window_width = area.x + area.w + area.x;
         const chosen = p.menuChoice(u);
         if (chosen != .none) return chosen;
         const bh = u.theme.metrics.button_height;
-        const label = "End Process";
-        const tree_label = "End Process Tree";
-        const show_tree = "Show tree";
+        const label = end_label;
         const bw = u.buttonWidth(label, 100);
         const tw = u.buttonWidth(tree_label, 100);
         const list: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = area.h - bh - 8 };
@@ -439,9 +454,13 @@ pub const Procs = struct {
             p.sort();
             u.changed = true;
         }
-        const cols_label = "Select Columns...";
         const cx = area.x + u.checkWidth(show_tree) + 8;
-        if (u.button(Id.of("select-columns", 0), .{ .x = cx, .y = y, .w = u.buttonWidth(cols_label, 100), .h = bh }, cols_label, .{})) return .select_columns;
+        const cw = u.buttonWidth(cols_label, 100);
+        if (u.button(Id.of("select-columns", 0), .{ .x = cx, .y = y, .w = cw, .h = bh }, cols_label, .{})) return .select_columns;
+        if (u.checkBox(Id.of("mine-only", 0), .{ .x = cx + cw + 8, .y = y, .w = u.checkWidth(mine_label), .h = bh }, mine_label, &p.mine_only)) {
+            u.changed = true;
+            return .refilter;
+        }
         const sel = p.selection();
         const can_end = sel != null and sel.?.pid != sys.idle_pid;
         // Not init's: that is every process.
@@ -632,4 +651,25 @@ test "chosen columns keep their widths and the sort, which falls back to the nam
     shown[0] = false;
     p.setShown(shown);
     try std.testing.expectEqual(Column.name, p.order[0]);
+}
+
+test "My processes keeps only the monitor's user's processes, and turning it off brings the rest back" {
+    var s: sys.Sampler = .init(gpa);
+    defer s.deinit();
+    for ([_][2]u32{ .{ 10, 1000 }, .{ 11, 0 }, .{ 12, 1000 }, .{ 13, 1001 } }) |e| {
+        try s.procs.put(gpa, @intCast(e[0]), .{ .pid = @intCast(e[0]), .start = 1, .uid = e[1] });
+    }
+    var p: Procs = .{ .my_uid = 1000, .mine_only = true };
+    defer {
+        p.rows.deinit(gpa);
+        p.depths.deinit(gpa);
+    }
+    p.state.sort = @intFromEnum(Column.pid);
+    p.refresh(&s);
+    var pids: [4]i32 = undefined;
+    for (p.rows.items, 0..) |r, i| pids[i] = r.pid;
+    try std.testing.expectEqualSlices(i32, &.{ 10, 12 }, pids[0..p.rows.items.len]);
+    p.mine_only = false;
+    p.refresh(&s);
+    try std.testing.expectEqual(@as(usize, 4), p.rows.items.len);
 }

@@ -162,6 +162,13 @@ sleep 0.3
 check "Escape leaves the process running" no "$(ended $AMPID)"
 ctl capture "$ART/ui-after.png"
 
+# My processes hides root's, such as kthreadd, then shows them again.
+click 470 656
+sleep 0.5
+ctl capture "$ART/ui-mine.png"
+click 470 656
+sleep 0.3
+
 # Select Columns adds State and Threads.
 click 376 656
 sleep 0.3

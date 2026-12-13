@@ -94,7 +94,7 @@ pub const App = struct {
     fn minSize(app: *App) [2]i32 {
         const u = &app.ui;
         const page = Perf.minSize(u);
-        const w = page[0] + 16 + 12;
+        const w = @max(page[0], Procs.minWidth(u)) + 16 + 12;
         const h = page[1] + tabs.height(u) + 16 + 12 + statusHeight(u);
         return .{ @max(w, 420), h };
     }
@@ -148,6 +148,7 @@ pub const App = struct {
                 },
                 .signal => |sg| app.signalProcess(sg.proc, sg.sig, sg.name),
                 .nice => |n| app.setPriority(n.proc, n.nice),
+                .refilter => app.procs.refresh(&app.sampler),
                 .select_columns => {
                     app.dialog = .{ .columns = app.procs.shown };
                     u.changed = true;
@@ -599,6 +600,7 @@ fn run(init: std.process.Init, start: ?Tab) !void {
     app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "Activity Monitor", "waystep-activity-monitor", size[0], size[1]);
     app.win.setMinSize(min[0], min[1]);
     app.toplevels.dirty = &app.win.dirty;
+    app.procs.my_uid = c.getuid();
     app.procs.keep_running = .{ c.getpid(), compositorPid(app.win.display) };
     app.toplevels.bind(app.win.registry, app.win.toplevel_manager_name, app.win.toplevel_manager_version);
     _ = c.wl_display_roundtrip(app.win.display);

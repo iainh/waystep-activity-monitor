@@ -81,8 +81,12 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
     if (sideways) scrollSideways(u, name, .{ .x = r.x, .y = lr.y + lr.h - 1, .w = r.w, .h = ui.scroller_width }, st, shown_w, total);
     const left0 = lr.x + 2 + sw;
     const left = left0 - st.left;
-    // The part of the header over the rows.
-    const titles: Rect = .{ .x = left0, .y = r.y, .w = r.x + r.w - left0, .h = hh };
+    // The part of the header over the rows. With no scroller beside them
+    // it starts at the table's edge, over the rows' frame, and the first
+    // title reaches it, its text still in line with the rows'.
+    const titles_x = if (sw > 0) left0 else r.x;
+    const titles: Rect = .{ .x = titles_x, .y = r.y, .w = r.x + r.w - titles_x, .h = hh };
+    const lead = left0 - titles_x;
 
     // The header: a face over the scroller's place, then each title.
     const pal = &u.theme.palette;
@@ -94,6 +98,8 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
     var x = left;
     for (columns, 0..) |*col, i| {
         const cell: Rect = .{ .x = x, .y = r.y, .w = col.width, .h = hh };
+        // The title's face, the first reaching the table's edge.
+        const face: Rect = if (i == 0) .{ .x = x - lead, .y = r.y, .w = col.width + lead, .h = hh } else cell;
         const edge: Rect = .{ .x = x + col.width - edge_grab, .y = r.y, .w = 2 * edge_grab, .h = hh };
         if (u.pressIn(Id.of(name ++ ".edge", i), clip(edge, titles)) != null) {
             st.resizing = i;
@@ -105,9 +111,9 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
         }
         if (u.released(Id.of(name ++ ".edge", i))) st.resizing = null;
         const title_id = Id.of(name ++ ".title", i);
-        _ = u.pressIn(title_id, clip(.{ .x = cell.x, .y = cell.y, .w = cell.w - edge_grab, .h = cell.h }, titles));
-        const held = u.active == title_id and cell.contains(u.pointer);
-        if (u.released(title_id) and cell.contains(u.pointer)) {
+        _ = u.pressIn(title_id, clip(.{ .x = face.x, .y = face.y, .w = face.w - edge_grab, .h = face.h }, titles));
+        const held = u.active == title_id and face.contains(u.pointer);
+        if (u.released(title_id) and face.contains(u.pointer)) {
             if (st.sort == i) st.descending = !st.descending else {
                 st.sort = i;
                 // Numbers sort largest first, as Task Manager does.
@@ -120,7 +126,7 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
             // column ends at its edges.
             const shown = u.canvas().view(titles);
             const at: Rect = .{ .x = cell.x - titles.x, .y = 0, .w = cell.w + 1, .h = hh };
-            ui.look.face(shown, pal, at, if (held) .pushed else .normal, .vertical);
+            ui.look.face(shown, pal, .{ .x = face.x - titles.x, .y = 0, .w = face.w + 1, .h = hh }, if (held) .pushed else .normal, .vertical);
             const f = u.theme.fonts.normal;
             const arrow_w: i32 = if (st.sort == i) 12 else 0;
             var buf: [256]u8 = undefined;

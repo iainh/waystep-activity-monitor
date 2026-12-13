@@ -1,4 +1,4 @@
-//! The Processes tab: every process with its name, PID, share of the
+//! The Processes tab: every process with its name, user, PID, share of the
 //! processors, processor time and memory, sorted by any column, and End
 //! Process. The selection follows its process as the rows are sorted and
 //! refreshed, and goes when the process ends.
@@ -15,16 +15,17 @@ const table = @import("table.zig");
 
 const gpa = std.heap.c_allocator;
 
-pub const Column = enum { name, pid, cpu, time, mem };
+pub const Column = enum { name, user, pid, cpu, time, mem };
 
 pub const Procs = struct {
     rows: std.ArrayList(sys.Proc) = .empty,
-    columns: [5]table.Column = .{
-        .{ .title = "Image Name", .width = 160 },
+    columns: [6]table.Column = .{
+        .{ .title = "Image Name", .width = 140 },
+        .{ .title = "User Name", .width = 80 },
         .{ .title = "PID", .width = 60, .right = true },
         .{ .title = "CPU", .width = 56, .right = true },
         .{ .title = "CPU Time", .width = 80, .right = true },
-        .{ .title = "Mem Usage", .width = 96, .right = true },
+        .{ .title = "Mem Usage", .width = 88, .right = true },
     },
     state: table.State = .{ .sort = 0 },
     /// The selected process, by PID and start time.
@@ -66,6 +67,7 @@ pub const Procs = struct {
     fn compare(col: Column, a: sys.Proc, b: sys.Proc) std.math.Order {
         return switch (col) {
             .name => std.ascii.orderIgnoreCase(a.name(), b.name()),
+            .user => std.ascii.orderIgnoreCase(a.user.get(), b.user.get()),
             .pid => std.math.order(a.pid, b.pid),
             .cpu => std.math.order(format.percent(a.cpu), format.percent(b.cpu)),
             .time => std.math.order(a.ticks, b.ticks),
@@ -77,6 +79,7 @@ pub const Procs = struct {
         const r = &p.rows.items[row];
         return switch (@as(Column, @enumFromInt(col))) {
             .name => r.name(),
+            .user => r.user.get(),
             .pid => std.fmt.bufPrint(buf, "{d}", .{r.pid}) catch "?",
             .cpu => format.percent2(buf, r.cpu),
             .time => format.cpuTime(buf, r.ticks / p.hz),
@@ -130,6 +133,8 @@ test "rows sort by a column either way, ties by PID, and the selection follows i
         }
     }.f;
     try p.rows.appendSlice(gpa, &.{ mk(30, "bash", 500), mk(4, "Xwayland", 9000), mk(12, "bash", 700), mk(7, "zsh", 700) });
+    p.rows.items[1].user = .of("iain");
+    p.rows.items[3].user = .of("Daemon");
     p.selected = .{ .pid = 12, .start = 120 };
     p.state.sort = @intFromEnum(Column.name);
     p.state.descending = false;
@@ -145,6 +150,12 @@ test "rows sort by a column either way, ties by PID, and the selection follows i
     for (p.rows.items, 0..) |r, i| pids[i] = r.pid;
     try std.testing.expectEqualSlices(i32, &.{ 4, 7, 12, 30 }, &pids);
     try std.testing.expectEqual(@as(?usize, 2), p.state.list.selected);
+    // By user, case ignored: Daemon, iain, then the two root rows by PID.
+    p.state.sort = @intFromEnum(Column.user);
+    p.state.descending = false;
+    p.sort();
+    for (p.rows.items, 0..) |r, i| pids[i] = r.pid;
+    try std.testing.expectEqualSlices(i32, &.{ 7, 4, 12, 30 }, &pids);
     // A new process with the selected PID is not the one selected.
     p.rows.items[2].start = 999;
     p.sort();

@@ -16,7 +16,8 @@ const Window = @import("window.zig");
 const sys = @import("sys.zig");
 const format = @import("format.zig");
 const tabs = @import("tabs.zig");
-const Procs = @import("procs.zig").Procs;
+const procs_mod = @import("procs.zig");
+const Procs = procs_mod.Procs;
 const Apps = @import("apps.zig").Apps;
 const Perf = @import("perf.zig").Perf;
 const Net = @import("net.zig").Net;
@@ -36,6 +37,8 @@ const Dialog = union(enum) {
     /// Ending a process, it and every process under it, or killing it.
     confirm_end: struct { proc: sys.Proc, how: enum { term, tree, kill } },
     message: struct { title: []const u8, text: []const u8 },
+    /// The Processes tab's columns, as they will be on OK.
+    columns: [procs_mod.column_count]bool,
 };
 
 /// How long a process asked to end has before it is made to.
@@ -144,6 +147,10 @@ pub const App = struct {
                 },
                 .signal => |sg| app.signalProcess(sg.proc, sg.sig, sg.name),
                 .nice => |n| app.setPriority(n.proc, n.nice),
+                .select_columns => {
+                    app.dialog = .{ .columns = app.procs.shown };
+                    u.changed = true;
+                },
             },
             .performance => if (try app.perf.pass(u, area, &app.sampler)) app.setSpeed(),
             .networking => app.net.pass(u, area),
@@ -245,9 +252,18 @@ pub const App = struct {
                 title = msg.title;
                 text = msg.text;
             },
+            .columns => {
+                title = "Select Columns";
+                text = "Select the columns that will appear on the Processes page. Image Name always does.";
+            },
         }
         const text_h = u.wrapHeight(null, inner_w, text);
-        const field_h = if (app.dialog == .new_task) m.field_height + 8 else 0;
+        const check_h = m.row_height + 2;
+        const field_h = switch (app.dialog) {
+            .new_task => m.field_height + 8,
+            .columns => check_h * @as(i32, procs_mod.column_count - 1) + 8,
+            else => 0,
+        };
         const h = 16 + m.line_height + 8 + text_h + 12 + field_h + bh + 16;
         const r: Rect = .{ .x = @divTrunc(app.win.width - w, 2), .y = @divTrunc(app.win.height - h, 2), .w = w, .h = h };
         if (u.painting()) {
@@ -281,12 +297,20 @@ pub const App = struct {
             .message => {
                 if (u.button(Id.of("dlg-ok", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "OK", .{})) cancel = true;
             },
+            .columns => |*shown| {
+                for (app.procs.columns[1..], shown[1..], 1..) |col, *on, i| {
+                    const cy = y + @as(i32, @intCast(i - 1)) * check_h;
+                    _ = u.checkBox(Id.of("dlg-column", i), .{ .x = r.x + 16, .y = cy, .w = u.checkWidth(col.title), .h = check_h }, col.title, on);
+                }
+                if (u.button(Id.of("dlg-ok", 0), .{ .x = right - 2 * bw - 8, .y = by, .w = bw, .h = bh }, "OK", .{})) ok = true;
+                if (u.button(Id.of("dlg-cancel", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "Cancel", .{})) cancel = true;
+            },
             .none => unreachable,
         }
         if (u.event == .key) switch (u.event.key.key) {
             .escape => cancel = true,
             .enter => if (app.dialog != .new_task) {
-                ok = app.dialog == .confirm_end;
+                ok = app.dialog == .confirm_end or app.dialog == .columns;
                 cancel = !ok;
             },
             else => {},
@@ -309,6 +333,7 @@ pub const App = struct {
                     .tree => app.endTree(e.proc),
                     .kill => app.signalProcess(e.proc, c.SIGKILL, "Kill"),
                 },
+                .columns => |shown| app.procs.setShown(shown),
                 else => {},
             }
         }
@@ -549,6 +574,7 @@ fn run(init: std.process.Init, start: ?Tab) !void {
     // font.
     const k = @as(f32, @floatFromInt(app.ui.theme.metrics.row_height)) / 20;
     for (&app.procs.columns) |*col| col.width = @intFromFloat(@round(@as(f32, @floatFromInt(col.width)) * k));
+    app.procs.layout();
     for (&app.apps.columns) |*col| col.width = @intFromFloat(@round(@as(f32, @floatFromInt(col.width)) * k));
 
     const min = app.minSize();

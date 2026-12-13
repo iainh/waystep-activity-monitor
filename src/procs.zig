@@ -1,10 +1,11 @@
 //! The Processes tab: every process with its name, user, PID, share of the
 //! processors, processor time and memory, sorted by any column, as a
 //! list or as a tree of parents and children, with End Process and End
-//! Process Tree. A right click on a process opens a menu to end, kill,
-//! suspend, resume, hang up or interrupt it, or set its priority. The
-//! selection follows its process as the rows are sorted and refreshed,
-//! and goes when the process ends.
+//! Process Tree. Select Columns adds each process's state, nice value,
+//! thread count and parent's PID. A right click on a process opens a
+//! menu to end, kill, suspend, resume, hang up or interrupt it, or set
+//! its priority. The selection follows its process as the rows are
+//! sorted and refreshed, and goes when the process ends.
 
 const std = @import("std");
 const c = @import("c");
@@ -26,6 +27,7 @@ pub const Action = union(enum) {
     kill: sys.Proc,
     signal: struct { proc: sys.Proc, sig: c_int, name: []const u8 },
     nice: struct { proc: sys.Proc, nice: i8 },
+    select_columns,
 };
 
 /// Task Manager's priorities, as nice values.
@@ -68,18 +70,51 @@ const MenuItem = union(enum) {
 
 const menu_id = Id.of("proc-menu", 0);
 
-pub const Column = enum { name, user, pid, cpu, time, mem };
+pub const Column = enum { name, user, pid, cpu, time, mem, state, nice, threads, ppid };
+pub const column_count = @typeInfo(Column).@"enum".field_names.len;
+
+/// Every column the tab can show, in the order shown; Image Name always.
+const all_columns = [column_count]table.Column{
+    .{ .title = "Image Name", .width = 140 },
+    .{ .title = "User Name", .width = 80 },
+    .{ .title = "PID", .width = 60, .right = true },
+    .{ .title = "CPU", .width = 56, .right = true },
+    .{ .title = "CPU Time", .width = 80, .right = true },
+    .{ .title = "Mem Usage", .width = 88, .right = true },
+    .{ .title = "State", .width = 84 },
+    .{ .title = "Nice", .width = 52, .right = true },
+    .{ .title = "Threads", .width = 70, .right = true },
+    .{ .title = "Parent PID", .width = 76, .right = true },
+};
+/// Task Manager's columns show at first; the rest when chosen.
+const default_shown = [column_count]bool{ true, true, true, true, true, true, false, false, false, false };
+
+/// What a process's state letter means, as ps documents it.
+pub fn stateName(state: u8) []const u8 {
+    return switch (state) {
+        'R' => "Running",
+        'S' => "Sleeping",
+        'D' => "Disk Wait",
+        'T' => "Stopped",
+        't' => "Traced",
+        'Z' => "Zombie",
+        'X' => "Dead",
+        'I' => "Idle",
+        'P' => "Parked",
+        'W' => "Paging",
+        else => "Unknown",
+    };
+}
 
 pub const Procs = struct {
     rows: std.ArrayList(sys.Proc) = .empty,
-    columns: [6]table.Column = .{
-        .{ .title = "Image Name", .width = 140 },
-        .{ .title = "User Name", .width = 80 },
-        .{ .title = "PID", .width = 60, .right = true },
-        .{ .title = "CPU", .width = 56, .right = true },
-        .{ .title = "CPU Time", .width = 80, .right = true },
-        .{ .title = "Mem Usage", .width = 88, .right = true },
-    },
+    /// Every column, with its width, and which are shown.
+    columns: [column_count]table.Column = all_columns,
+    shown: [column_count]bool = default_shown,
+    /// The shown columns as the table has them, and which each is.
+    visible: [column_count]table.Column = all_columns,
+    order: [column_count]Column = std.enums.values(Column)[0..column_count].*,
+    visible_len: usize = 6,
     state: table.State = .{ .sort = 0 },
     /// The selected process, by PID and start time.
     selected: ?struct { pid: i32, start: u64 } = null,
@@ -116,8 +151,34 @@ pub const Procs = struct {
         p.sort();
     }
 
+    /// Builds the table's columns from those shown, with their widths.
+    pub fn layout(p: *Procs) void {
+        p.visible_len = 0;
+        for (p.columns, p.shown, 0..) |col, on, i| if (on or i == 0) {
+            p.visible[p.visible_len] = col;
+            p.order[p.visible_len] = @enumFromInt(i);
+            p.visible_len += 1;
+        };
+    }
+
+    /// Shows the columns `shown` says, keeping each one's width and the
+    /// sort, unless its column goes: then by name.
+    pub fn setShown(p: *Procs, shown: [column_count]bool) void {
+        for (p.visible[0..p.visible_len], p.order[0..p.visible_len]) |v, col| p.columns[@intFromEnum(col)].width = v.width;
+        const sorted_by = p.order[@min(p.state.sort, p.visible_len - 1)];
+        p.shown = shown;
+        p.shown[0] = true;
+        p.layout();
+        p.state.sort = 0;
+        p.state.descending = if (p.shown[@intFromEnum(sorted_by)]) p.state.descending else false;
+        for (p.order[0..p.visible_len], 0..) |col, i| if (col == sorted_by) {
+            p.state.sort = i;
+        };
+        p.sort();
+    }
+
     pub fn sort(p: *Procs) void {
-        const col: Column = @enumFromInt(p.state.sort);
+        const col = p.order[@min(p.state.sort, p.visible_len - 1)];
         std.mem.sort(sys.Proc, p.rows.items, Order{ .col = col, .descending = p.state.descending }, Order.less);
         p.depths.resize(gpa, p.rows.items.len) catch {
             p.depths.clearRetainingCapacity();
@@ -222,12 +283,16 @@ pub const Procs = struct {
             .cpu => std.math.order(format.percent(a.cpu), format.percent(b.cpu)),
             .time => std.math.order(a.ticks, b.ticks),
             .mem => std.math.order(a.mem_kb, b.mem_kb),
+            .state => std.mem.order(u8, stateName(a.state), stateName(b.state)),
+            .nice => std.math.order(a.nice, b.nice),
+            .threads => std.math.order(a.threads, b.threads),
+            .ppid => std.math.order(a.ppid, b.ppid),
         };
     }
 
     pub fn text(p: *const Procs, row: usize, col: usize, buf: *[256]u8) []const u8 {
         const r = &p.rows.items[row];
-        return switch (@as(Column, @enumFromInt(col))) {
+        return switch (p.order[col]) {
             .name => r.name(),
             .user => r.user.get(),
             .pid => std.fmt.bufPrint(buf, "{d}", .{r.pid}) catch "?",
@@ -237,6 +302,10 @@ pub const Procs = struct {
                 var n: [32]u8 = undefined;
                 break :blk std.fmt.bufPrint(buf, "{s} K", .{format.thousands(&n, r.mem_kb)}) catch "?";
             },
+            .state => stateName(r.state),
+            .nice => std.fmt.bufPrint(buf, "{d}", .{r.nice}) catch "?",
+            .threads => std.fmt.bufPrint(buf, "{d}", .{r.threads}) catch "?",
+            .ppid => std.fmt.bufPrint(buf, "{d}", .{r.ppid}) catch "?",
         };
     }
 
@@ -336,7 +405,7 @@ pub const Procs = struct {
         const bw = u.buttonWidth(label, 100);
         const tw = u.buttonWidth(tree_label, 100);
         const list: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = area.h - bh - 8 };
-        const res = table.table(u, "procs", list, &p.columns, &p.state, p.rows.items.len, p);
+        const res = table.table(u, "procs", list, p.visible[0..p.visible_len], &p.state, p.rows.items.len, p);
         if (res.sorted) p.sort();
         if (res.list.clicked) if (p.selection()) |s| {
             p.selected = .{ .pid = s.pid, .start = s.start };
@@ -349,6 +418,9 @@ pub const Procs = struct {
             p.sort();
             u.changed = true;
         }
+        const cols_label = "Select Columns...";
+        const cx = area.x + u.checkWidth(show_tree) + 8;
+        if (u.button(Id.of("select-columns", 0), .{ .x = cx, .y = y, .w = u.buttonWidth(cols_label, 100), .h = bh }, cols_label, .{})) return .select_columns;
         const sel = p.selection();
         const can_end = sel != null and sel.?.pid != sys.idle_pid;
         // Not init's: that is every process.
@@ -473,4 +545,70 @@ test "a tree puts children under their parents in the sort order, and keeps ever
     p.tree = false;
     p.sort();
     for (0..p.rows.items.len) |i| try std.testing.expectEqual(@as(u16, 0), p.depth(i));
+}
+
+test "chosen columns keep their widths and the sort, which falls back to the name when its column goes" {
+    var p: Procs = .{};
+    defer {
+        p.rows.deinit(gpa);
+        p.depths.deinit(gpa);
+    }
+    const mk = struct {
+        fn f(pid: i32, nm: []const u8, threads: u32, mem: u64) sys.Proc {
+            var r: sys.Proc = .{ .pid = pid, .start = 1, .threads = threads, .mem_kb = mem, .state = 'S' };
+            @memcpy(r.name_buf[0..nm.len], nm);
+            r.name_len = @intCast(nm.len);
+            return r;
+        }
+    }.f;
+    try p.rows.appendSlice(gpa, &.{ mk(3, "c", 1, 900), mk(1, "a", 40, 100), mk(2, "b", 7, 500) });
+    var buf: [256]u8 = undefined;
+    var pids: [3]i32 = undefined;
+
+    // Threads and State shown, PID hidden: the table's columns are Image
+    // Name, User Name, CPU, CPU Time, Mem Usage, State, Threads.
+    var shown = default_shown;
+    shown[@intFromEnum(Column.threads)] = true;
+    shown[@intFromEnum(Column.state)] = true;
+    shown[@intFromEnum(Column.pid)] = false;
+    p.state.sort = 2; // PID
+    p.setShown(shown);
+    try std.testing.expectEqual(@as(usize, 7), p.visible_len);
+    try std.testing.expectEqualStrings("Threads", p.visible[6].title);
+    try std.testing.expectEqualStrings("Sleeping", p.text(0, 5, &buf));
+    // PID went, so the rows sort by name.
+    try std.testing.expectEqual(@as(usize, 0), p.state.sort);
+    for (p.rows.items, 0..) |r, i| pids[i] = r.pid;
+    try std.testing.expectEqualSlices(i32, &.{ 1, 2, 3 }, &pids);
+
+    // Sorted by Threads, most first, and its cells are the counts.
+    p.state.sort = 6;
+    p.state.descending = true;
+    p.sort();
+    for (p.rows.items, 0..) |r, i| pids[i] = r.pid;
+    try std.testing.expectEqualSlices(i32, &.{ 1, 2, 3 }, &pids);
+    try std.testing.expectEqualStrings("40", p.text(0, 6, &buf));
+    p.state.descending = false;
+    p.sort();
+    try std.testing.expectEqualStrings("1", p.text(0, 6, &buf));
+
+    // Hiding State moves Threads left; it stays the sort, and its
+    // width, dragged to 99, is kept when it is hidden and shown again.
+    p.visible[6].width = 99;
+    shown[@intFromEnum(Column.state)] = false;
+    p.setShown(shown);
+    try std.testing.expectEqual(@as(usize, 5), p.state.sort);
+    try std.testing.expectEqual(Column.threads, p.order[5]);
+    try std.testing.expect(!p.state.descending);
+    shown[@intFromEnum(Column.threads)] = false;
+    p.setShown(shown);
+    try std.testing.expectEqual(@as(usize, 0), p.state.sort);
+    shown[@intFromEnum(Column.threads)] = true;
+    p.setShown(shown);
+    try std.testing.expectEqual(@as(i32, 99), p.visible[5].width);
+
+    // Image Name cannot be hidden.
+    shown[0] = false;
+    p.setShown(shown);
+    try std.testing.expectEqual(Column.name, p.order[0]);
 }

@@ -160,6 +160,23 @@ sleep 0.3
 check "Escape leaves the process running" no "$(ended $AMPID)"
 ctl capture "$ART/ui-after.png"
 
+# Select Columns adds State and Threads.
+click 376 656
+sleep 0.3
+ctl capture "$ART/ui-columns-dialog.png"
+for y in 416 438 460 482; do click 334 $y; done
+click 560 513
+sleep 0.3
+ctl capture "$ART/ui-columns.png"
+# They are wider than the list: paging the sideways scroller's trough
+# twice reaches the last, and its Threads title sorts by it.
+click 700 628
+click 700 628
+ctl capture "$ART/ui-columns-scrolled.png"
+click 689 97
+sleep 0.3
+ctl capture "$ART/ui-columns-threads.png"
+
 # Performance, with its options on, after some history.
 click 437 67
 sleep 0.3

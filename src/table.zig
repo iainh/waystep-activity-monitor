@@ -2,7 +2,8 @@
 //! column titles over the toolkit's `list`. Clicking a title sorts by it,
 //! again the other way; dragging the edge between two titles resizes the
 //! column before it. The header lines up with the rows whether or not the
-//! list's scroller shows.
+//! list's scroller shows. Columns wider than the table scroll sideways,
+//! with a scroller under the rows.
 
 const std = @import("std");
 const c = @import("c");
@@ -28,6 +29,10 @@ pub const State = struct {
     /// began.
     resizing: ?usize = null,
     start_width: i32 = 0,
+    /// How far the columns are scrolled left, in pixels.
+    left: i32 = 0,
+    /// Where the sideways scroller's knob was pressed, from its start.
+    grab: i32 = 0,
 };
 
 pub const Result = struct {
@@ -56,12 +61,28 @@ const min_width = 24;
 pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: *State, count: usize, cells: anytype) Result {
     var res: Result = .{};
     const hh = headerHeight(u);
-    const lr: Rect = .{ .x = r.x, .y = r.y + hh - 1, .w = r.w, .h = r.h - hh + 1 };
+    var lr: Rect = .{ .x = r.x, .y = r.y + hh - 1, .w = r.w, .h = r.h - hh + 1 };
     const row_h = u.theme.metrics.row_height;
-    // Where the list's rows start, as `list` places them.
-    const visible: usize = @intCast(@max(1, @divTrunc(lr.h - 4, row_h)));
-    const sw: i32 = if (count > visible) ui.scroller_width - 1 else 0;
-    const left = lr.x + 2 + sw;
+    var total: i32 = 0;
+    for (columns) |col| total += col.width;
+    // Where the list's rows start, as `list` places them; a sideways
+    // scroller under the rows, sharing their outline, when the columns
+    // are wider than the rows.
+    var visible: usize = @intCast(@max(1, @divTrunc(lr.h - 4, row_h)));
+    var sw: i32 = if (count > visible) ui.scroller_width - 1 else 0;
+    const sideways = total > lr.w - 4 - sw;
+    if (sideways) {
+        lr.h -= ui.scroller_width - 1;
+        visible = @intCast(@max(1, @divTrunc(lr.h - 4, row_h)));
+        sw = if (count > visible) ui.scroller_width - 1 else 0;
+    }
+    const shown_w = lr.w - 4 - sw;
+    st.left = std.math.clamp(st.left, 0, @max(0, total - shown_w));
+    if (sideways) scrollSideways(u, name, .{ .x = r.x, .y = lr.y + lr.h - 1, .w = r.w, .h = ui.scroller_width }, st, shown_w, total);
+    const left0 = lr.x + 2 + sw;
+    const left = left0 - st.left;
+    // The part of the header over the rows.
+    const titles: Rect = .{ .x = left0, .y = r.y, .w = r.x + r.w - left0, .h = hh };
 
     // The header: a face over the scroller's place, then each title.
     const pal = &u.theme.palette;
@@ -74,7 +95,7 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
     for (columns, 0..) |*col, i| {
         const cell: Rect = .{ .x = x, .y = r.y, .w = col.width, .h = hh };
         const edge: Rect = .{ .x = x + col.width - edge_grab, .y = r.y, .w = 2 * edge_grab, .h = hh };
-        if (u.pressIn(Id.of(name ++ ".edge", i), edge) != null) {
+        if (u.pressIn(Id.of(name ++ ".edge", i), clip(edge, titles)) != null) {
             st.resizing = i;
             st.start_width = col.width;
         }
@@ -84,7 +105,7 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
         }
         if (u.released(Id.of(name ++ ".edge", i))) st.resizing = null;
         const title_id = Id.of(name ++ ".title", i);
-        _ = u.pressIn(title_id, .{ .x = cell.x, .y = cell.y, .w = cell.w - edge_grab, .h = cell.h });
+        _ = u.pressIn(title_id, clip(.{ .x = cell.x, .y = cell.y, .w = cell.w - edge_grab, .h = cell.h }, titles));
         const held = u.active == title_id and cell.contains(u.pointer);
         if (u.released(title_id) and cell.contains(u.pointer)) {
             if (st.sort == i) st.descending = !st.descending else {
@@ -95,10 +116,10 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
             res.sorted = true;
         }
         if (u.painting()) {
-            // Clipped to the table, so a wide column ends at its edge.
-            const cv = u.canvas().clipped(r.x, r.y, r.x + r.w, r.y + hh);
-            const shown = cv.view(.{ .x = r.x, .y = r.y, .w = r.w, .h = hh });
-            const at: Rect = .{ .x = cell.x - r.x, .y = 0, .w = cell.w + 1, .h = hh };
+            // Clipped to the part over the rows, so a wide or scrolled
+            // column ends at its edges.
+            const shown = u.canvas().view(titles);
+            const at: Rect = .{ .x = cell.x - titles.x, .y = 0, .w = cell.w + 1, .h = hh };
             ui.look.face(shown, pal, at, if (held) .pushed else .normal, .vertical);
             const f = u.theme.fonts.normal;
             const arrow_w: i32 = if (st.sort == i) 12 else 0;
@@ -127,13 +148,14 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
     const tree = @hasDecl(Cells, "depth");
     const Rows = struct {
         u: *Ui,
+        left: i32,
         columns: []const Column,
         cells: @TypeOf(cells),
         pub fn drawRow(rows: @This(), cx: *Ui, row: Ui.Row) void {
             const f = cx.theme.fonts.normal;
             const ty = @divTrunc(row.rect.h - @as(i32, @intCast(f.height)), 2);
             const cv = cx.canvas();
-            var cx_: i32 = 0;
+            var cx_: i32 = -rows.left;
             for (rows.columns, 0..) |col, ci| {
                 var raw: [256]u8 = undefined;
                 var fitted: [256]u8 = undefined;
@@ -173,7 +195,51 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
         }
     }
     const context = res.context;
-    res.list = u.list(Id.of(name, 0), lr, count, &st.list, Rows{ .u = u, .columns = columns, .cells = cells }, .{});
+    res.list = u.list(Id.of(name, 0), lr, count, &st.list, Rows{ .u = u, .left = st.left, .columns = columns, .cells = cells }, .{});
     if (context) res.list.clicked = true;
     return res;
+}
+
+/// `a`'s part inside `b`, empty when they do not meet.
+fn clip(a: Rect, b: Rect) Rect {
+    const x0 = @max(a.x, b.x);
+    const y0 = @max(a.y, b.y);
+    const x1 = @min(a.x + a.w, b.x + b.w);
+    const y1 = @min(a.y + a.h, b.y + b.h);
+    return .{ .x = x0, .y = y0, .w = @max(0, x1 - x0), .h = @max(0, y1 - y0) };
+}
+
+/// The sideways scroller in `r` over `total` pixels of columns, `shown`
+/// of them at once: the arrows step by 20 pixels, the trough pages and
+/// the knob drags, as the list's own scroller does by rows.
+fn scrollSideways(u: *Ui, comptime name: []const u8, r: Rect, st: *State, shown: i32, total: i32) void {
+    const id = Id.of(name ++ ".sideways", 0);
+    const max = @max(0, total - shown);
+    const step = 20;
+    const p = ui.scrollerParts(r, .horizontal, st.left, shown, total);
+    const before = st.left;
+    if (u.pressIn(id.child(.less), p.less) != null) st.left = @max(0, st.left - step);
+    if (u.pressIn(id.child(.more), p.more) != null) st.left = @min(max, st.left + step);
+    if (p.knob) |knob| {
+        const span = p.trough.w - knob.w;
+        if (u.pressIn(id, knob)) |at| st.grab = at.x - knob.x;
+        if (u.pressIn(id.child(.trough), p.trough)) |at| {
+            st.left = if (at.x < knob.x) @max(0, st.left - shown) else @min(max, st.left + shown);
+        }
+        if (u.dragging(id) and span > 0) {
+            const pos = std.math.clamp(u.pointer.x - st.grab - p.trough.x, 0, span);
+            st.left = @intCast(@divTrunc(@as(i64, pos) * max + @divTrunc(span, 2), span));
+        }
+    }
+    inline for (.{ id, id.child(.less), id.child(.more), id.child(.trough) }) |part| _ = u.released(part);
+    if (st.left != before) u.changed = true;
+    if (u.painting()) {
+        const held: ui.ScrollerArrow = if (u.active == id.child(.less) and p.less.contains(u.pointer))
+            .less
+        else if (u.active == id.child(.more) and p.more.contains(u.pointer))
+            .more
+        else
+            .none;
+        ui.paintScroller(u.canvas(), &u.theme.palette, r, .horizontal, st.left, shown, total, held);
+    }
 }

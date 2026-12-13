@@ -258,10 +258,18 @@ pub const App = struct {
             },
         }
         const text_h = u.wrapHeight(null, inner_w, text);
+        // The column check boxes in as many columns as fit, filled down
+        // then across, all as wide as the widest.
         const check_h = m.row_height + 2;
+        const choices = procs_mod.column_count - 1;
+        var check_w: i32 = 0;
+        for (app.procs.columns[1..]) |col| check_w = @max(check_w, u.checkWidth(col.title));
+        check_w += 12;
+        const per_row: usize = @intCast(std.math.clamp(@divTrunc(inner_w + 12, check_w), 1, choices));
+        const check_rows = (choices + per_row - 1) / per_row;
         const field_h = switch (app.dialog) {
             .new_task => m.field_height + 8,
-            .columns => check_h * @as(i32, procs_mod.column_count - 1) + 8,
+            .columns => check_h * @as(i32, @intCast(check_rows)) + 8,
             else => 0,
         };
         const h = 16 + m.line_height + 8 + text_h + 12 + field_h + bh + 16;
@@ -298,9 +306,10 @@ pub const App = struct {
                 if (u.button(Id.of("dlg-ok", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "OK", .{})) cancel = true;
             },
             .columns => |*shown| {
-                for (app.procs.columns[1..], shown[1..], 1..) |col, *on, i| {
-                    const cy = y + @as(i32, @intCast(i - 1)) * check_h;
-                    _ = u.checkBox(Id.of("dlg-column", i), .{ .x = r.x + 16, .y = cy, .w = u.checkWidth(col.title), .h = check_h }, col.title, on);
+                for (app.procs.columns[1..], shown[1..], 0..) |col, *on, i| {
+                    const cx = r.x + 16 + @as(i32, @intCast(i / check_rows)) * check_w;
+                    const cy = y + @as(i32, @intCast(i % check_rows)) * check_h;
+                    _ = u.checkBox(Id.of("dlg-column", i), .{ .x = cx, .y = cy, .w = u.checkWidth(col.title), .h = check_h }, col.title, on);
                 }
                 if (u.button(Id.of("dlg-ok", 0), .{ .x = right - 2 * bw - 8, .y = by, .w = bw, .h = bh }, "OK", .{})) ok = true;
                 if (u.button(Id.of("dlg-cancel", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "Cancel", .{})) cancel = true;

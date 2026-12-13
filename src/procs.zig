@@ -56,9 +56,11 @@ const MenuItem = union(enum) {
     kill,
     signal: struct { sig: c_int, title: []const u8 },
     priority: usize,
+    separator,
 
     fn title(m: MenuItem) []const u8 {
         return switch (m) {
+            .separator => "",
             .end => "End Process",
             .end_tree => "End Process Tree",
             .kill => "Kill Now",
@@ -329,6 +331,9 @@ pub const Procs = struct {
         }
         items[n] = .kill;
         n += 1;
+        // Signals apart from ending, and priorities apart from both.
+        items[n] = .separator;
+        n += 1;
         const stopped = proc.state == 'T' or proc.state == 't';
         if (stopped) {
             items[n] = .{ .signal = .{ .sig = c.SIGCONT, .title = "Resume" } };
@@ -341,6 +346,8 @@ pub const Procs = struct {
         n += 1;
         items[n] = .{ .signal = .{ .sig = c.SIGINT, .title = "Interrupt" } };
         n += 1;
+        items[n] = .separator;
+        n += 1;
         const first_priority = n;
         for (0..priorities.len) |i| {
             items[n] = .{ .priority = i };
@@ -348,10 +355,14 @@ pub const Procs = struct {
         }
         const f = u.theme.fonts.normal;
         var w: i32 = 0;
-        for (items[0..n]) |it| w = @max(w, ui.textWidth(f, it.title()));
+        var titles: [16][]const u8 = undefined;
+        for (items[0..n], 0..) |it, i| {
+            titles[i] = it.title();
+            w = @max(w, ui.textWidth(f, titles[i]));
+        }
         w += 22 + 16;
         const ih = u.theme.metrics.field_height;
-        const h = ih * @as(i32, @intCast(n));
+        const h = Ui.menuHeight(ih, titles[0..n]);
         // Just off the pointer, so the release that ends the click is
         // not on an item; inside the window.
         var x = u.pointer.x + 1;
@@ -388,6 +399,7 @@ pub const Procs = struct {
             .kill => .{ .kill = proc },
             .signal => |sg| .{ .signal = .{ .proc = proc, .sig = sg.sig, .name = sg.title } },
             .priority => |i| .{ .nice = .{ .proc = proc, .nice = priorities[i].nice } },
+            .separator => .none,
         };
     }
 

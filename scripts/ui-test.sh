@@ -130,24 +130,26 @@ check "End Process Tree ends the parent" yes "$(ended $PARENT)"
 for c in $CHILDREN; do check "and its child $c" yes "$(ended $c)"; done
 
 # A right click opens a process's menu: Suspend, then Resume, then Below
-# Normal Priority. Its items are 22 high from just below the pointer:
-# Suspend or Resume the fourth, Below Normal Priority the tenth.
+# Normal Priority. Its items are 22 high from just below the pointer, with
+# separators 7 high before the signals and the priorities: Suspend or
+# Resume is the fourth item, after one separator; Below Normal Priority
+# the tenth, after two.
 cp "$(command -v sleep)" "$TMP/!!sig"
 "$TMP/!!sig" 300 &
 SIG=$!
 sleep 1.5
 menu() { ctl motion 330 120; ctl button 3 click; sleep 0.3; }
-item() { click 360 $((121 + 22 * $1 + 11)); }
+item() { click 360 $((121 + 22 * $1 + 7 * $2 + 11)); }
 menu
 ctl capture "$ART/ui-menu.png"
-item 3
+item 3 1
 check "Suspend stops the process" T "$(state $SIG)"
 menu
 ctl capture "$ART/ui-menu-stopped.png"
-item 3
+item 3 1
 check "Resume runs it again" S "$(state $SIG)"
 menu
-item 9
+item 9 2
 NICE=$(awk '{ s = $0; sub(/.*\) /, "", s); split(s, f, " "); print f[17] }' "/proc/$SIG/stat")
 check "Below Normal Priority sets its nice value to 5" 5 "$NICE"
 kill "$SIG"
@@ -164,8 +166,11 @@ ctl capture "$ART/ui-after.png"
 click 376 656
 sleep 0.3
 ctl capture "$ART/ui-columns-dialog.png"
-for y in 416 438 460 482; do click 334 $y; done
-click 560 513
+# Its check boxes, in three columns filled down then across: State,
+# Nice, Threads and Parent PID, then OK.
+click 441 416
+for y in 372 394 416; do click 548 $y; done
+click 560 447
 sleep 0.3
 ctl capture "$ART/ui-columns.png"
 # They are wider than the list: paging the sideways scroller's trough

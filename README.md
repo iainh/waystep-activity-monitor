@@ -1,8 +1,8 @@
 # WayStep Activity Monitor
 
 `waystep-activity-monitor` is Windows 2000's Task Manager for WayStep,
-with the Networking tab and User Name column Windows XP added and a
-Disks tab, drawn with WayStep's toolkit in the same look as the control
+with the Networking tab and User Name column Windows XP added and
+Disks and Power tabs, drawn with WayStep's toolkit in the same look as the control
 centre.
 
 | Tab | What it shows |
@@ -12,13 +12,15 @@ centre.
 | Performance | The processors' use now and over time, memory's, and the totals, physical memory, commit charge and kernel memory in KiB. Kernel times adds the kernel's share as a red line; One graph per CPU shows each processor's. Below them, Linux's load average and a graph of pressure stalls: the share of each sample in which some task waited for a processor, for memory or for I/O (`/proc/pressure`), scaled to a round percentage above the highest. Update speed samples every half second, second or four seconds, or pauses. |
 | Networking | A graph of each adapter's bytes received and sent, scaled to a round figure above what it carried, over a table of the adapters with their use of the link, link speed, rates and state. The loopback adapter is left out. |
 | Disks | A graph of each disk's active time over a table of the disks with their model, active time, read and write rates and capacity. Partitions, loop devices, RAM disks and drives without media are left out. |
+| Power | A graph of the power each source gives or measures, scaled to a round number of watts above its highest, over a table of the batteries, AC adapters and power sensors with their state, power, charge, time left, health, charge cycles and temperature. USB-C ports show while something is plugged in. |
 
-On Networking and Disks the first three devices have graphs; selecting
-one in the table gives it the graphs alone, and Escape gives them back.
+On Networking, Disks and Power the first three devices have graphs (on
+Power, the first three that carried any power); selecting one in the
+table gives it the graphs alone, and Escape gives them back.
 A status bar shows the number of processes and the processor and memory
 use. Ctrl+Tab and Ctrl+Shift+Tab change tabs, and F5 samples at once.
-`--tab applications|processes|performance|networking|disks` opens on a
-tab.
+`--tab applications|processes|performance|networking|disks|power` opens
+on a tab.
 
 The figures come from `/proc`, read with Linux's meanings: processor use
 counts waiting for the disk as idle, as Windows does; memory in use is
@@ -34,6 +36,21 @@ link speed, shown only when the driver gives a speed (Wi-Fi drivers often
 do not). A disk's active time is the share of the time it had requests
 in flight (`/proc/diskstats`' I/O milliseconds). The System Idle Process
 row shows the processors' idle time.
+
+Power comes from `/sys/class/power_supply` and the labelled power
+readings in `/sys/class/hwmon`, which any user can read. A battery's
+health is its full energy (or charge) against its design's, and its
+time left is the driver's, else what is left at the rate it flows; power
+is shown whichever way it flows, as drivers differ in its sign. Hwmon
+readings of a power supply, and those labelled "Battery …" or "AC …"
+beside a battery or adapter, which measure the same power, are left
+out, as are the dozens Apple's SMC names only by key ("SMC PP0b"). On
+an Apple Silicon Mac each battery figure takes the SMC about 0.2 ms, so
+the battery's whole record is read every eighth sample and its state
+and power in between, and the sensors are looked for every 64th, which
+adds about 1.5 ms to a sample. Intel's and AMD's processor energy
+counters (RAPL, in `/sys/class/powercap`) are not read, as only root
+can read them.
 
 ## Building
 
@@ -51,12 +68,12 @@ takes about 2 ms and a frame 2.5 ms, and it uses about 15 MB of memory.
 
 ## Testing
 
-`zig build test` runs the unit tests: the `/proc` parsers, the graph and
+`zig build test` runs the unit tests: the `/proc` and `/sys` parsers, the graph and
 meter, sorting, and the number formats. `scripts/ui-test.sh` drives the
 window in a headless WayStep: it sorts the process list, ends processes
 (one ignoring SIGTERM) and a process tree, suspends, resumes and
-lowers the priority of one from its menu, opens its Get Info, cancels the dialog and turns on the Performance
-options. `scripts/capture.sh` captures each tab; `OUTPUTS=1280x1024@2`
+lowers the priority of one from its menu, opens its Get Info, cancels the dialog, turns on the Performance
+options, and selects a disk and a power source. `scripts/capture.sh` captures each tab; `OUTPUTS=1280x1024@2`
 captures them at scale 2, and `TABS="disks"` only the tabs named. Both need WayStep built in `../waystep/zig-out`
 and write captures to `.amp/in/artifacts`.
 

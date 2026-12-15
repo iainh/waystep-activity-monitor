@@ -322,6 +322,8 @@ pub const Sampler = struct {
     /// them.
     nets: std.ArrayList(NetDev) = .empty,
     disks: std.ArrayList(Disk) = .empty,
+    /// Power supplies, then power sensors.
+    power: std.ArrayList(PowerSource) = .empty,
     /// User names by user ID, looked up once each.
     users: std.AutoHashMapUnmanaged(u32, ShortText) = .empty,
     /// When the last sample was taken, and the seconds since the one
@@ -349,6 +351,7 @@ pub const Sampler = struct {
         s.gone.deinit(s.gpa);
         s.nets.deinit(s.gpa);
         s.disks.deinit(s.gpa);
+        s.power.deinit(s.gpa);
         s.users.deinit(s.gpa);
     }
 
@@ -415,6 +418,7 @@ pub const Sampler = struct {
         for (s.gone.items) |pid| _ = s.procs.remove(pid);
         s.readNets();
         s.readDisks();
+        s.readPower();
         s.primed = true;
         s.ticks_taken +%= 1;
     }
@@ -588,6 +592,114 @@ pub const Sampler = struct {
         removeUnseen(Disk, &s.disks);
     }
 
+    /// Apple's SMC answers each battery figure in about 0.2 ms, so the
+    /// battery's whole uevent, some 30 figures, is read every eighth
+    /// sample and its state and power in between; the sensors are
+    /// looked for every 64th and only their readings read in between.
+    fn readPower(s: *Sampler) void {
+        for (s.power.items) |*p| p.seen = false;
+        s.readSupplies(s.ticks_taken % 8 == 0);
+        if (s.ticks_taken % 64 == 0) {
+            s.readPowerSensors();
+        } else for (s.power.items) |*p| if (p.kind == .sensor) {
+            var path: [96]u8 = undefined;
+            const vp = std.fmt.bufPrintSentinel(&path, "/sys/class/hwmon/{s}_{s}", .{ p.name.get(), if (p.average) "average" else "input" }, 0) catch continue;
+            const uw = readInt(vp) orelse continue;
+            p.watts = @floatCast(@as(f64, @floatFromInt(@abs(uw))) / 1e6);
+            p.seen = true;
+        };
+        removeUnseen(PowerSource, &s.power);
+    }
+
+    /// Batteries, UPSes and AC adapters, and other supplies, such as
+    /// USB-C ports, while they are online. Unless `full`, a battery
+    /// known already has only its state and power read again.
+    fn readSupplies(s: *Sampler, full: bool) void {
+        const dir = c.opendir("/sys/class/power_supply") orelse return;
+        defer _ = c.closedir(dir);
+        var path: [128]u8 = undefined;
+        while (c.readdir(dir)) |ent| {
+            const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ent.*.d_name)), 0);
+            if (name.len == 0 or name[0] == '.') continue;
+            if (!full) if (findByName(PowerSource, &s.power, name)) |d| if (d.kind == .battery or d.kind == .ups) {
+                readBatteryNow(d, name);
+                d.seen = true;
+                continue;
+            };
+            const p = std.fmt.bufPrintSentinel(&path, "/sys/class/power_supply/{s}/uevent", .{name}, 0) catch continue;
+            var src = parseSupply(readFile(p, &s.buf) orelse continue);
+            if (!src.shown()) continue;
+            const d = findOrAdd(PowerSource, s.gpa, &s.power, name) orelse continue;
+            src.name = d.name;
+            src.label = d.name;
+            src.seen = true;
+            d.* = src;
+        }
+    }
+
+    /// Whether a power sensor labelled `label` measures what a battery or
+    /// AC adapter already listed gives, as Apple's SMC's "Battery Power"
+    /// and "AC Input Power" do.
+    fn suppliedBy(s: *const Sampler, label: []const u8) bool {
+        for (s.power.items) |*p| {
+            if (!p.seen) continue;
+            if (p.kind == .battery and std.ascii.startsWithIgnoreCase(label, "battery ")) return true;
+            if (p.kind == .mains and std.ascii.startsWithIgnoreCase(label, "ac ")) return true;
+        }
+        return false;
+    }
+
+    /// Every hwmon power reading, in microwatts, but those of a power
+    /// supply, which its uevent gives, the readings that duplicate a
+    /// supply's, and the SMC's unnamed keys.
+    fn readPowerSensors(s: *Sampler) void {
+        const dir = c.opendir("/sys/class/hwmon") orelse return;
+        defer _ = c.closedir(dir);
+        var path: [128]u8 = undefined;
+        var link: [256]u8 = undefined;
+        var chip: [64]u8 = undefined;
+        var small: [64]u8 = undefined;
+        while (c.readdir(dir)) |ent| {
+            const hw = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ent.*.d_name)), 0);
+            if (!std.mem.startsWith(u8, hw, "hwmon")) continue;
+            const sp = std.fmt.bufPrintSentinel(&path, "/sys/class/hwmon/{s}/device/subsystem", .{hw}, 0) catch continue;
+            const n = c.readlink(sp, &link, link.len);
+            if (n > 0 and std.mem.endsWith(u8, link[0..@intCast(n)], "/power_supply")) continue;
+            const np = std.fmt.bufPrintSentinel(&path, "/sys/class/hwmon/{s}/name", .{hw}, 0) catch continue;
+            const chip_name = std.mem.trim(u8, readFile(np, &chip) orelse "", " \n");
+            const dp = std.fmt.bufPrintSentinel(&path, "/sys/class/hwmon/{s}", .{hw}, 0) catch continue;
+            const sub = c.opendir(dp) orelse continue;
+            defer _ = c.closedir(sub);
+            while (c.readdir(sub)) |fe| {
+                const file = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&fe.*.d_name)), 0);
+                const stem = powerReading(file) orelse continue;
+                // A reading's average only when it has no instant one,
+                // as amdgpu gives.
+                if (std.mem.endsWith(u8, file, "_average")) {
+                    const ip = std.fmt.bufPrintSentinel(&path, "/sys/class/hwmon/{s}/{s}_input", .{ hw, stem }, 0) catch continue;
+                    if (c.access(ip, c.F_OK) == 0) continue;
+                }
+                const lp = std.fmt.bufPrintSentinel(&path, "/sys/class/hwmon/{s}/{s}_label", .{ hw, stem }, 0) catch continue;
+                var label_buf: [64]u8 = undefined;
+                const label = if (readFile(lp, &label_buf)) |t| std.mem.trim(u8, t, " \n") else chip_name;
+                if (rawSmcKey(label) or s.suppliedBy(label)) continue;
+                const vp = std.fmt.bufPrintSentinel(&path, "/sys/class/hwmon/{s}/{s}", .{ hw, file }, 0) catch continue;
+                const uw = std.fmt.parseInt(i64, std.mem.trim(u8, readFile(vp, &small) orelse continue, " \n"), 10) catch continue;
+                var key: [32]u8 = undefined;
+                const d = findOrAdd(PowerSource, s.gpa, &s.power, std.fmt.bufPrint(&key, "{s}/{s}", .{ hw, stem }) catch continue) orelse continue;
+                d.* = .{
+                    .name = d.name,
+                    .label = .of(label),
+                    .device = .of(chip_name),
+                    .kind = .sensor,
+                    .average = std.mem.endsWith(u8, file, "_average"),
+                    .watts = @floatCast(@as(f64, @floatFromInt(@abs(uw))) / 1e6),
+                    .seen = true,
+                };
+            }
+        }
+    }
+
     /// Processor time in seconds from clock ticks.
     pub fn seconds(s: *const Sampler, ticks: u64) u64 {
         return ticks / s.hz;
@@ -634,6 +746,217 @@ pub const Disk = struct {
         return d.whole and d.size > 0;
     }
 };
+
+// ---- power ----
+
+/// What a power source is, in the order the Power tab lists them.
+pub const PowerKind = enum {
+    battery,
+    ups,
+    mains,
+    usb,
+    other,
+    sensor,
+
+    pub fn title(k: PowerKind) []const u8 {
+        return switch (k) {
+            .battery => "Battery",
+            .ups => "UPS",
+            .mains => "AC adapter",
+            .usb => "USB",
+            .other => "Supply",
+            .sensor => "Sensor",
+        };
+    }
+};
+
+/// A power supply, from /sys/class/power_supply, or a power reading from
+/// /sys/class/hwmon. Each figure is null when the driver does not give it.
+pub const PowerSource = struct {
+    /// The supply's name, or the sensor's directory and reading, such as
+    /// hwmon4/power73.
+    name: ShortText = .{},
+    /// What it is called: the supply's name or the sensor's label.
+    label: ShortText = .{},
+    /// The battery's model, or the sensor's chip.
+    device: ShortText = .{},
+    kind: PowerKind = .other,
+    /// Charging, Discharging, Full, Not charging; Online, Offline; empty
+    /// for a sensor.
+    state: ShortText = .{},
+    online: bool = false,
+    /// The power it gives or takes now, whichever way it flows.
+    watts: ?f32 = null,
+    /// A battery's charge, from 0 to 1, and its full charge against
+    /// its design's.
+    charge: ?f32 = null,
+    health: ?f32 = null,
+    /// Until it is empty while discharging, or full while charging.
+    seconds_left: ?u32 = null,
+    cycles: ?u32 = null,
+    celsius: ?f32 = null,
+    /// A sensor whose reading is an average, as amdgpu's.
+    average: bool = false,
+    seen: bool = false,
+
+    /// Batteries, UPSes and AC adapters always; other supplies, such
+    /// as USB-C ports, while something is plugged in.
+    pub fn shown(p: *const PowerSource) bool {
+        return switch (p.kind) {
+            .battery, .ups, .mains, .sensor => true,
+            .usb, .other => p.online,
+        };
+    }
+};
+
+/// An integer from a sysfs file, such as a power supply's power_now.
+fn readInt(path: [*:0]const u8) ?i64 {
+    var buf: [32]u8 = undefined;
+    return std.fmt.parseInt(i64, std.mem.trim(u8, readFile(path, &buf) orelse return null, " \n"), 10) catch null;
+}
+
+/// A battery's state and power read again from its own files, power
+/// from current and voltage when it gives no power.
+fn readBatteryNow(p: *PowerSource, name: []const u8) void {
+    var path: [128]u8 = undefined;
+    var buf: [32]u8 = undefined;
+    const Attr = struct {
+        fn of(out: *[128]u8, supply: []const u8, attr: []const u8) [*:0]const u8 {
+            return std.fmt.bufPrintSentinel(out, "/sys/class/power_supply/{s}/{s}", .{ supply, attr }, 0) catch "";
+        }
+    };
+    if (readFile(Attr.of(&path, name, "status"), &buf)) |t| p.state.set(std.mem.trim(u8, t, " \n"));
+    if (readInt(Attr.of(&path, name, "power_now"))) |uw| {
+        p.watts = @floatCast(@as(f64, @floatFromInt(@abs(uw))) / 1e6);
+    } else if (readInt(Attr.of(&path, name, "current_now"))) |ua| if (readInt(Attr.of(&path, name, "voltage_now"))) |uv| {
+        p.watts = @floatCast(@as(f64, @floatFromInt(@abs(ua))) * @as(f64, @floatFromInt(uv)) / 1e12);
+    };
+}
+
+/// A power supply's uevent: its kind, state and figures, in the kernel's
+/// microwatts, microamps, microvolts, microwatt-hours, microamp-hours
+/// and tenths of a degree. Drivers differ: some give energy, some only
+/// charge; some give power, some current and voltage; current is
+/// negative while discharging on some and positive on others.
+pub fn parseSupply(text: []const u8) PowerSource {
+    const Key = enum {
+        power_now,
+        current_now,
+        voltage_now,
+        energy_now,
+        energy_full,
+        energy_full_design,
+        charge_now,
+        charge_full,
+        charge_full_design,
+        capacity,
+        time_to_empty_now,
+        time_to_full_now,
+        cycle_count,
+        temp,
+        online,
+        present,
+    };
+    var v: std.EnumArray(Key, ?i64) = .initFill(null);
+    var status: []const u8 = "";
+    var kind_name: []const u8 = "";
+    var model: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const rest = if (std.mem.startsWith(u8, line, "POWER_SUPPLY_")) line["POWER_SUPPLY_".len..] else continue;
+        const eq = std.mem.indexOfScalar(u8, rest, '=') orelse continue;
+        const val = rest[eq + 1 ..];
+        var lower: [64]u8 = undefined;
+        if (eq > lower.len) continue;
+        const key = std.ascii.lowerString(&lower, rest[0..eq]);
+        if (std.mem.eql(u8, key, "status")) {
+            status = val;
+        } else if (std.mem.eql(u8, key, "type")) {
+            kind_name = val;
+        } else if (std.mem.eql(u8, key, "model_name")) {
+            model = val;
+        } else if (std.meta.stringToEnum(Key, key)) |k| {
+            v.set(k, std.fmt.parseInt(i64, val, 10) catch null);
+        }
+    }
+    var p: PowerSource = .{
+        .kind = if (std.mem.eql(u8, kind_name, "Battery")) .battery else if (std.mem.eql(u8, kind_name, "UPS")) .ups else if (std.mem.eql(u8, kind_name, "Mains")) .mains else if (std.mem.startsWith(u8, kind_name, "USB")) .usb else .other,
+        .device = .of(model),
+        .online = (v.get(.online) orelse 0) != 0,
+    };
+    if (p.kind != .battery and p.kind != .ups) {
+        p.state.set(if (p.online) "Online" else "Offline");
+        if (v.get(.power_now)) |w| p.watts = @floatCast(@as(f64, @floatFromInt(@abs(w))) / 1e6);
+        return p;
+    }
+    if (v.get(.present) == 0) {
+        p.state.set("Not present");
+        return p;
+    }
+    p.state.set(status);
+    const f = struct {
+        fn ratio(a: ?i64, b: ?i64) ?f32 {
+            const x = a orelse return null;
+            const y = b orelse return null;
+            if (y <= 0) return null;
+            return @floatCast(@as(f64, @floatFromInt(x)) / @as(f64, @floatFromInt(y)));
+        }
+    };
+    // Watts from power, else from current and voltage.
+    var amps: ?f64 = null;
+    if (v.get(.current_now)) |ua| amps = @as(f64, @floatFromInt(@abs(ua))) / 1e6;
+    if (v.get(.power_now)) |uw| {
+        p.watts = @floatCast(@as(f64, @floatFromInt(@abs(uw))) / 1e6);
+    } else if (amps) |a| if (v.get(.voltage_now)) |uv| {
+        p.watts = @floatCast(a * @as(f64, @floatFromInt(uv)) / 1e6);
+    };
+    p.charge = if (v.get(.capacity)) |pc| @as(f32, @floatFromInt(std.math.clamp(pc, 0, 100))) / 100 else f.ratio(v.get(.energy_now), v.get(.energy_full)) orelse f.ratio(v.get(.charge_now), v.get(.charge_full));
+    p.health = f.ratio(v.get(.energy_full), v.get(.energy_full_design)) orelse f.ratio(v.get(.charge_full), v.get(.charge_full_design));
+    if (v.get(.cycle_count)) |n| if (n > 0) {
+        p.cycles = @intCast(@min(n, std.math.maxInt(u32)));
+    };
+    if (v.get(.temp)) |t| p.celsius = @as(f32, @floatFromInt(t)) / 10;
+    // Time left as the driver says, else what is left at the rate it
+    // flows: energy at the power, or charge at the current.
+    const charging = std.mem.eql(u8, status, "Charging");
+    if (!charging and !std.mem.eql(u8, status, "Discharging")) return p;
+    const said = v.get(if (charging) .time_to_full_now else .time_to_empty_now);
+    if (said) |s| if (s > 0) {
+        p.seconds_left = @intCast(@min(s, std.math.maxInt(u32)));
+        return p;
+    };
+    const Left = struct {
+        fn of(now: ?i64, full: ?i64, rate: ?f64, to_full: bool) ?f64 {
+            const n = now orelse return null;
+            const r = rate orelse return null;
+            if (r <= 0) return null;
+            const amount = if (to_full) (full orelse return null) - n else n;
+            return @as(f64, @floatFromInt(@max(0, amount))) / 1e6 / r * 3600;
+        }
+    };
+    const hours_s = Left.of(v.get(.energy_now), v.get(.energy_full), if (p.watts) |w| @as(f64, w) else null, charging) orelse
+        Left.of(v.get(.charge_now), v.get(.charge_full), amps, charging);
+    if (hours_s) |s| p.seconds_left = @intFromFloat(@min(s, std.math.maxInt(u32)));
+    return p;
+}
+
+/// The reading a hwmon file holds when it is a power one: "power3" for
+/// power3_input or power3_average.
+pub fn powerReading(file: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, file, "power")) return null;
+    const us = std.mem.indexOfScalar(u8, file, '_') orelse return null;
+    if (us == "power".len) return null;
+    for (file["power".len..us]) |ch| if (!std.ascii.isDigit(ch)) return null;
+    const suffix = file[us..];
+    if (!std.mem.eql(u8, suffix, "_input") and !std.mem.eql(u8, suffix, "_average")) return null;
+    return file[0..us];
+}
+
+/// A label Apple's SMC gives a key it has no name for, such as
+/// "SMC PP0b": dozens of them, whose meanings are not published.
+pub fn rawSmcKey(label: []const u8) bool {
+    return label.len == 8 and std.mem.startsWith(u8, label, "SMC ") and std.mem.indexOfScalar(u8, label[4..], ' ') == null;
+}
 
 fn findByName(comptime T: type, list: *std.ArrayList(T), name: []const u8) ?*T {
     for (list.items) |*x| if (std.mem.eql(u8, x.name.get(), name)) return x;
@@ -881,6 +1204,102 @@ test "diskstats gives sectors read and written and the busy milliseconds" {
     try testing.expectEqual(@as(u64, 3812368), out[0].write_sectors);
     try testing.expectEqual(@as(u64, 10601), out[0].io_ms);
     try testing.expectEqual(@as(u64, 9), out[1].io_ms);
+}
+
+test "a battery that gives energy and power reads as its driver says" {
+    // An Apple Silicon MacBook's, which is negative while discharging.
+    const p = parseSupply(
+        \\DEVTYPE=power_supply
+        \\POWER_SUPPLY_NAME=macsmc-battery
+        \\POWER_SUPPLY_TYPE=Battery
+        \\POWER_SUPPLY_STATUS=Discharging
+        \\POWER_SUPPLY_PRESENT=1
+        \\POWER_SUPPLY_CYCLE_COUNT=157
+        \\POWER_SUPPLY_VOLTAGE_NOW=12309000
+        \\POWER_SUPPLY_CURRENT_NOW=-629000
+        \\POWER_SUPPLY_POWER_NOW=-7742000
+        \\POWER_SUPPLY_CHARGE_FULL_DESIGN=8579000
+        \\POWER_SUPPLY_CHARGE_FULL=8120000
+        \\POWER_SUPPLY_ENERGY_FULL_DESIGN=97800600
+        \\POWER_SUPPLY_ENERGY_FULL=92568000
+        \\POWER_SUPPLY_ENERGY_NOW=74487600
+        \\POWER_SUPPLY_CAPACITY=85
+        \\POWER_SUPPLY_TEMP=271
+        \\POWER_SUPPLY_TIME_TO_EMPTY_NOW=36840
+        \\POWER_SUPPLY_MODEL_NAME=bq40z651
+    );
+    try testing.expectEqual(PowerKind.battery, p.kind);
+    try testing.expectEqualStrings("Discharging", p.state.get());
+    try testing.expectEqualStrings("bq40z651", p.device.get());
+    try testing.expectApproxEqAbs(@as(f32, 7.742), p.watts.?, 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 0.85), p.charge.?, 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 92568000.0 / 97800600.0), p.health.?, 1e-6);
+    try testing.expectEqual(@as(?u32, 157), p.cycles);
+    try testing.expectApproxEqAbs(@as(f32, 27.1), p.celsius.?, 1e-4);
+    try testing.expectEqual(@as(?u32, 36840), p.seconds_left);
+}
+
+test "a battery that gives only charge and current has its watts and time worked out" {
+    // Positive current while discharging, no power, energy, capacity or
+    // time: 3 Ah left at 1.5 A is two hours.
+    const p = parseSupply(
+        \\POWER_SUPPLY_TYPE=Battery
+        \\POWER_SUPPLY_STATUS=Discharging
+        \\POWER_SUPPLY_CURRENT_NOW=1500000
+        \\POWER_SUPPLY_VOLTAGE_NOW=12000000
+        \\POWER_SUPPLY_CHARGE_NOW=3000000
+        \\POWER_SUPPLY_CHARGE_FULL=4000000
+        \\POWER_SUPPLY_CHARGE_FULL_DESIGN=5000000
+        \\POWER_SUPPLY_CYCLE_COUNT=0
+    );
+    try testing.expectApproxEqAbs(@as(f32, 18), p.watts.?, 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), p.charge.?, 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.8), p.health.?, 1e-6);
+    try testing.expectEqual(@as(?u32, 7200), p.seconds_left);
+    // A cycle count of 0 is a driver that does not count.
+    try testing.expectEqual(@as(?u32, null), p.cycles);
+    try testing.expectEqual(@as(?f32, null), p.celsius);
+}
+
+test "a charging battery's time left is until it is full" {
+    // 20 Wh to go at 10 W is two hours; a time to empty of 0 is unknown.
+    const p = parseSupply(
+        \\POWER_SUPPLY_TYPE=Battery
+        \\POWER_SUPPLY_STATUS=Charging
+        \\POWER_SUPPLY_POWER_NOW=10000000
+        \\POWER_SUPPLY_ENERGY_NOW=30000000
+        \\POWER_SUPPLY_ENERGY_FULL=50000000
+        \\POWER_SUPPLY_TIME_TO_EMPTY_NOW=0
+    );
+    try testing.expectEqual(@as(?u32, 7200), p.seconds_left);
+    try testing.expectApproxEqAbs(@as(f32, 0.6), p.charge.?, 1e-6);
+    const full = parseSupply("POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_STATUS=Full\nPOWER_SUPPLY_POWER_NOW=0\nPOWER_SUPPLY_ENERGY_NOW=5\nPOWER_SUPPLY_ENERGY_FULL=5\n");
+    try testing.expectEqual(@as(?u32, null), full.seconds_left);
+    const gone = parseSupply("POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_PRESENT=0\nPOWER_SUPPLY_STATUS=Unknown\n");
+    try testing.expectEqualStrings("Not present", gone.state.get());
+}
+
+test "adapters are online or offline, and USB ports show only when in use" {
+    const ac = parseSupply("POWER_SUPPLY_TYPE=Mains\nPOWER_SUPPLY_ONLINE=1\n");
+    try testing.expectEqual(PowerKind.mains, ac.kind);
+    try testing.expectEqualStrings("Online", ac.state.get());
+    try testing.expect(ac.shown());
+    try testing.expect(!parseSupply("POWER_SUPPLY_TYPE=Mains\nPOWER_SUPPLY_ONLINE=0\n").online);
+    try testing.expect(parseSupply("POWER_SUPPLY_TYPE=Mains\nPOWER_SUPPLY_ONLINE=0\n").shown());
+    try testing.expect(!parseSupply("POWER_SUPPLY_TYPE=USB\nPOWER_SUPPLY_ONLINE=0\n").shown());
+    try testing.expect(parseSupply("POWER_SUPPLY_TYPE=USB\nPOWER_SUPPLY_ONLINE=1\n").shown());
+}
+
+test "hwmon power readings are inputs or averages, and raw SMC keys are not named" {
+    try testing.expectEqualStrings("power73", powerReading("power73_input").?);
+    try testing.expectEqualStrings("power1", powerReading("power1_average").?);
+    try testing.expect(powerReading("power1_label") == null);
+    try testing.expect(powerReading("power_input") == null);
+    try testing.expect(powerReading("power1_cap") == null);
+    try testing.expect(powerReading("curr1_input") == null);
+    try testing.expect(rawSmcKey("SMC PP0b"));
+    try testing.expect(!rawSmcKey("Total System Power"));
+    try testing.expect(!rawSmcKey("SMC Fan Power"));
 }
 
 test "sampling this machine finds this process, and the idle one" {

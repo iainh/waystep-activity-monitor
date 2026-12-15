@@ -56,7 +56,7 @@ OUT=$TMP/out
 trap '"$CTL" quit >/dev/null 2>&1 || true; mv "$OUT" "$TMP/result"' EXIT
 
 sleep 0.5
-for tab in ${TABS:-applications processes performance networking disks}; do
+for tab in ${TABS:-applications processes performance networking disks power}; do
 	"$AM" --tab "$tab" >"$TMP/am-$tab.log" 2>&1 &
 	PID=$!
 	# Several samples, so the graphs have a history.

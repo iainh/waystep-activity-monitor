@@ -1,8 +1,9 @@
 //! waystep-activity-monitor: Windows 2000's Task Manager for WayStep,
-//! drawn with WayStep's toolkit. Five tabs: the windows open
+//! drawn with WayStep's toolkit. Six tabs: the windows open
 //! (Applications), every process (Processes), the processors' and
-//! memory's use over time (Performance), and each network adapter's and
-//! disk's traffic (Networking, Disks), with a status bar under them.
+//! memory's use over time (Performance), each network adapter's and
+//! disk's traffic (Networking, Disks), and the batteries, adapters and
+//! power sensors (Power), with a status bar under them.
 
 const std = @import("std");
 const c = @import("c");
@@ -25,13 +26,14 @@ const Apps = @import("apps.zig").Apps;
 const Perf = @import("perf.zig").Perf;
 const Net = @import("net.zig").Net;
 const Disks = @import("disks.zig").Disks;
+const Power = @import("power.zig").Power;
 const perf_mod = @import("perf.zig");
 const Toplevels = @import("toplevels.zig").Toplevels;
 
 const gpa = std.heap.c_allocator;
 
-const Tab = enum { applications, processes, performance, networking, disks };
-const tab_titles = [_][]const u8{ "Applications", "Processes", "Performance", "Networking", "Disks" };
+const Tab = enum { applications, processes, performance, networking, disks, power };
+const tab_titles = [_][]const u8{ "Applications", "Processes", "Performance", "Networking", "Disks", "Power" };
 
 /// A dialog over the window, which takes all input while it shows.
 const Dialog = union(enum) {
@@ -64,6 +66,7 @@ pub const App = struct {
     perf: Perf = .{},
     net: Net = .{},
     disks: Disks = .{},
+    power: Power = .{},
     tab: usize = 0,
     dialog: Dialog = .none,
     /// While a pass paints: its paint, and the dialog's rectangle once
@@ -87,6 +90,7 @@ pub const App = struct {
         app.perf.record(&app.sampler);
         app.net.record(&app.sampler);
         app.disks.record(&app.sampler);
+        app.power.record(&app.sampler);
         app.procs.refresh(&app.sampler);
         app.win.redraw();
     }
@@ -178,6 +182,7 @@ pub const App = struct {
             .performance => if (try app.perf.pass(u, area, &app.sampler)) app.setSpeed(),
             .networking => app.net.pass(u, area),
             .disks => app.disks.pass(u, area),
+            .power => app.power.pass(u, area),
         }
         app.statusBar(.{ .x = 0, .y = height - sh, .w = width, .h = sh });
         if (held) |e| {
@@ -621,10 +626,10 @@ fn spawn(cmd: []const u8) bool {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-activity-monitor [--tab applications|processes|performance|networking|disks]
+        \\Usage: waystep-activity-monitor [--tab applications|processes|performance|networking|disks|power]
         \\
         \\Shows the windows open, the processes running, and the use of the
-        \\processors, memory, network and disks, as Windows' Task Manager.
+        \\processors, memory, network, disks and power, as Windows' Task Manager.
         \\
     , .{});
     return 1;
@@ -671,7 +676,7 @@ fn run(init: std.process.Init, start: ?Tab) !void {
     // Column widths were chosen for a 20-pixel row; wider for a larger
     // font, and at least as wide as their titles with a sort arrow.
     const k = @as(f32, @floatFromInt(app.ui.theme.metrics.row_height)) / 20;
-    inline for (.{ &app.procs.columns, &app.apps.columns, &app.net.columns, &app.disks.columns }) |cols| {
+    inline for (.{ &app.procs.columns, &app.apps.columns, &app.net.columns, &app.disks.columns, &app.power.columns }) |cols| {
         for (cols) |*col| col.width = @max(
             @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(col.width)) * k))),
             app.ui.textWidth(null, col.title) + 21,
@@ -712,4 +717,5 @@ test {
     _ = @import("perf.zig");
     _ = @import("net.zig");
     _ = @import("devices.zig");
+    _ = @import("power.zig");
 }

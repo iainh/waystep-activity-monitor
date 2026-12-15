@@ -81,6 +81,32 @@ pub fn rateScale(peak: f64) f64 {
     return 1024 * unit;
 }
 
+/// Power: 7.7 W, one decimal below 100; "-" when it is not known.
+pub fn watts(buf: []u8, w: ?f32) []const u8 {
+    const v = w orelse return "-";
+    if (v >= 99.95) return std.fmt.bufPrint(buf, "{d:.0} W", .{v}) catch "?";
+    return std.fmt.bufPrint(buf, "{d:.1} W", .{v}) catch "?";
+}
+
+/// The top of a power graph whose highest sample is `peak` watts: 1, 2
+/// or 5 of a power of ten, at least 1 W.
+pub fn wattScale(peak: f32) f32 {
+    var unit: f32 = 1;
+    while (unit < 1e6) : (unit *= 10) {
+        for ([_]f32{ 1, 2, 5 }) |m| if (peak <= m * unit) return m * unit;
+    }
+    return unit;
+}
+
+/// Time left in hours and minutes: 10 h 14 min, 45 min; "-" when it is
+/// not known.
+pub fn timeLeft(buf: []u8, seconds: ?u32) []const u8 {
+    const s = seconds orelse return "-";
+    const m = (s + 30) / 60;
+    if (m < 60) return std.fmt.bufPrint(buf, "{d} min", .{m}) catch "?";
+    return std.fmt.bufPrint(buf, "{d} h {d} min", .{ m / 60, m % 60 }) catch "?";
+}
+
 /// The top of a pressure graph whose highest sample is `peak`, a share
 /// from 0 to 1: 1, 2, 5, 10, 20, 50 or 100 %.
 pub fn shareScale(peak: f32) f32 {
@@ -94,6 +120,23 @@ test "a pressure graph's scale is a round percentage above its peak" {
     try testing.expectEqual(@as(f32, 0.01), shareScale(0));
     try testing.expectEqual(@as(f32, 0.05), shareScale(0.021));
     try testing.expectEqual(@as(f32, 1), shareScale(0.7));
+}
+
+test "power reads in watts, its graph's scale is round, and time left in hours and minutes" {
+    var buf: [32]u8 = undefined;
+    try testing.expectEqualStrings("-", watts(&buf, null));
+    try testing.expectEqualStrings("0.0 W", watts(&buf, 0.0001));
+    try testing.expectEqualStrings("7.7 W", watts(&buf, 7.742));
+    try testing.expectEqualStrings("120 W", watts(&buf, 120.4));
+    try testing.expectEqual(@as(f32, 1), wattScale(0));
+    try testing.expectEqual(@as(f32, 10), wattScale(7.7));
+    try testing.expectEqual(@as(f32, 20), wattScale(10.5));
+    try testing.expectEqual(@as(f32, 500), wattScale(240));
+    try testing.expectEqualStrings("-", timeLeft(&buf, null));
+    try testing.expectEqualStrings("45 min", timeLeft(&buf, 45 * 60));
+    try testing.expectEqualStrings("10 h 14 min", timeLeft(&buf, 36840));
+    // 59 minutes 40 seconds rounds up to the hour.
+    try testing.expectEqualStrings("1 h 0 min", timeLeft(&buf, 3580));
 }
 
 test "bytes are shown in the largest unit that keeps a figure of one or more" {

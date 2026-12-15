@@ -4,7 +4,8 @@
 # that ignores SIGTERM, which is killed after three seconds), ends a
 # process and its children with End Process Tree, shows the tree,
 # suspends, resumes and lowers the priority of a process from its menu,
-# and turns on the Performance tab's options.
+# turns on the Performance tab's options, and visits Networking, Disks
+# and Power.
 #
 # Usage: scripts/ui-test.sh
 #
@@ -222,6 +223,13 @@ sleep 2
 click 300 596
 sleep 1.2
 ctl capture "$ART/ui-disk-selected.png"
+# Power, and the battery, its first row, selected to have the graphs alone.
+click 651 67
+sleep 2
+ctl capture "$ART/ui-power.png"
+click 300 555
+sleep 1.2
+ctl capture "$ART/ui-power-selected.png"
 check "the monitor is still running" no "$(ended $AMPID)"
 # Its own share of the processors over those seconds.
 T=$(awk '{ s = $0; sub(/.*\) /, "", s); split(s, f, " "); print f[12] + f[13] }' "/proc/$AMPID/stat")

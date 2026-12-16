@@ -1,6 +1,7 @@
 const std = @import("std");
 
-/// Libraries the activity monitor and wstk link (pkg-config).
+/// Libraries the activity monitor links (pkg-config), with the headers of the
+/// "c" module it shares with wstk, which links its own.
 const system_libs = [_][]const u8{
     "wayland-client",
     "xkbcommon",
@@ -8,10 +9,6 @@ const system_libs = [_][]const u8{
     "fontconfig",
     "libpng",
     "libjpeg",
-    // wstk's image decoders (src/render/raster/codec.c).
-    "libtiff-4",
-    "libwebp",
-    "librsvg-2.0",
 };
 
 pub fn build(b: *std.Build) void {
@@ -66,15 +63,8 @@ pub fn build(b: *std.Build) void {
     opts.addOption([]const u8, "version", zon.version);
     const build_options_mod = opts.createModule();
 
-    const toolkit = b.createModule(.{
-        .root_source_file = wstk.path("src/wstk.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{.{ .name = "c", .module = c_mod }},
-    });
-    for (system_libs) |lib| toolkit.linkSystemLibrary(lib, .{});
-    toolkit.addCSourceFile(.{ .file = wstk.path("src/render/raster/codec.c") });
+    const toolkit = wstk.module("wstk");
+    toolkit.addImport("c", c_mod);
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),

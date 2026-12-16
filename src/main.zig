@@ -660,6 +660,7 @@ fn run(init: std.process.Init, start: ?Tab) !void {
     const app = try gpa.create(App);
     const home = init.environ_map.get("HOME") orelse "/";
     const cfg = toolkit.gtk_settings.fontConfig(gpa, init.io, init.environ_map, home) orelse ui.FontConfig{};
+    ui.scroller_arrows.* = .read(gpa, init.io, init.environ_map);
     app.lib = try gpa.create(toolkit.font.Library);
     app.lib.* = try toolkit.font.Library.init(gpa, .{});
     const u = try Ui.init(gpa, app.lib, cfg);

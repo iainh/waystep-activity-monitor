@@ -109,6 +109,8 @@ pub fn plotArea(r: Rect) Rect {
 pub fn graph(cv: Canvas, pal: *const Palette, r: Rect, series: []const Series, o: Options) void {
     if (r.w < 6 or r.h < 6) return;
     const col = Colors.of(pal);
+    const corners: ui.look.Corners = .save(cv, r.x, r.y, r.w, r.h);
+    defer corners.round(cv, pal.outline);
     cv.fill(r, pal.white);
     ui.look.well(cv, pal, r, false);
     const p = plotArea(r);
@@ -200,6 +202,8 @@ fn plot(k: Canvas, p: Rect, s: Series, step_: i32) void {
 pub fn meter(cv: Canvas, pal: *const Palette, r: Rect, value: f32, f: *Font, text: []const u8) void {
     if (r.w < 8 or r.h < 8) return;
     const col = Colors.of(pal);
+    const corners: ui.look.Corners = .save(cv, r.x, r.y, r.w, r.h);
+    defer corners.round(cv, pal.outline);
     cv.fill(r, pal.white);
     ui.look.well(cv, pal, r, false);
     const p = plotArea(r);

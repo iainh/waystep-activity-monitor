@@ -16,7 +16,7 @@ const Rect = ui.Rect;
 const client = toolkit.client;
 const sys = @import("sys.zig");
 const format = @import("format.zig");
-const tabs = @import("tabs.zig");
+const tabs = ui.tabs;
 const procs_mod = @import("procs.zig");
 const Info = @import("info.zig").Info;
 const Task = @import("toplevels.zig").Task;
@@ -34,6 +34,8 @@ const gpa = std.heap.c_allocator;
 
 const Tab = enum { applications, processes, performance, networking, disks, power };
 const tab_titles = [_][]const u8{ "Applications", "Processes", "Performance", "Networking", "Disks", "Power" };
+/// The tabs across the window: sized to their titles, with no close buttons.
+const page_tabs: tabs.Options = .{ .closable = false, .widths = .fit };
 
 /// A dialog over the window, which takes all input while it shows.
 const Dialog = union(enum) {
@@ -68,6 +70,7 @@ pub const App = struct {
     disks: Disks = .{},
     power: Power = .{},
     tab: usize = 0,
+    tab_state: tabs.State = .{},
     dialog: Dialog = .none,
     /// While a pass paints: its paint, and the dialog's rectangle once
     /// the window under it is flushed.
@@ -110,8 +113,10 @@ pub const App = struct {
     fn minSize(app: *App) [2]i32 {
         const u = &app.ui;
         const page = Perf.minSize(u);
-        const w = @max(page[0], Procs.minWidth(u)) + 16 + 12;
-        const h = page[1] + tabs.height(u) + 16 + 12 + statusHeight(u);
+        // The tabs and the page's frame around its contents.
+        const inner = tabs.content(u, .{ .w = 1000, .h = 1000 }, page_tabs);
+        const w = @max(page[0], Procs.minWidth(u)) + 1000 - inner.w + 12;
+        const h = page[1] + 1000 - inner.h + 12 + statusHeight(u);
         return .{ @max(w, 420), h };
     }
 
@@ -138,8 +143,11 @@ pub const App = struct {
             held = u.event;
             u.event = .none;
         }
-        _ = tabs.tabs(u, "tab", body, &tab_titles, &app.tab);
-        const area = tabs.content(u, body);
+        switch (tabs.tabs(u, .of("tab", 0), body, &tab_titles, app.tab, &app.tab_state, page_tabs)) {
+            .select => |i| app.tab = i,
+            else => {},
+        }
+        const area = tabs.content(u, body, page_tabs);
         switch (@as(Tab, @enumFromInt(app.tab))) {
             .applications => switch (app.apps.pass(u, area, &app.toplevels)) {
                 .none => {},

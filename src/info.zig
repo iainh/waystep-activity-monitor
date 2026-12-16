@@ -18,7 +18,7 @@ const Rect = ui.Rect;
 const sys = @import("sys.zig");
 const format = @import("format.zig");
 const table = @import("table.zig");
-const tabs = @import("tabs.zig");
+const tabs = ui.tabs;
 const procs = @import("procs.zig");
 
 const gpa = std.heap.c_allocator;
@@ -129,6 +129,7 @@ pub const Info = struct {
     limits: std.ArrayList([4][]const u8) = .empty,
     limits_denied: bool = false,
     page: usize = 0,
+    page_state: tabs.State = .{},
     file_cols: [3]table.Column = .{
         .{ .title = "FD", .width = 44, .right = true },
         .{ .title = "Type", .width = 100 },
@@ -368,8 +369,15 @@ pub const Info = struct {
         const top = r.y + 16 + m.line_height + 8;
         const body: Rect = .{ .x = r.x + 12, .y = top, .w = w - 24, .h = by - 12 - top };
         const titles = [_][]const u8{ "General", "Open Files", "Libraries", "Environment", "Limits" };
-        if (tabs.tabs(u, "info-tab", body, &titles, &info.page)) u.changed = true;
-        const area = tabs.content(u, body);
+        const o: tabs.Options = .{ .closable = false, .widths = .fit };
+        switch (tabs.tabs(u, .of("info-tab", 0), body, &titles, info.page, &info.page_state, o)) {
+            .select => |i| {
+                info.page = i;
+                u.changed = true;
+            },
+            else => {},
+        }
+        const area = tabs.content(u, body, o);
         switch (info.page) {
             0 => info.general(u, area),
             1 => if (info.files_denied) note(u, area, info.missing()) else {

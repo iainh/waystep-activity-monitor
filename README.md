@@ -54,9 +54,10 @@ can read them.
 
 ## Building
 
-It builds against a WayStep source tree beside this one (`../waystep`,
-see `build.zig.zon`), whose `src/toolkit.zig` provides the widgets and
-fonts. Beyond WayStep's own requirements it needs `wayland-client` and
+It builds against [wstk](https://github.com/iainh/wstk), the WayStep Toolkit, checked out beside this
+tree (`../wstk`, see `build.zig.zon`), which provides the widgets and
+fonts, and reads one protocol from a WayStep source tree beside it
+(`../waystep`). Beyond their requirements it needs `wayland-client` and
 `wayland-protocols`.
 
 ```sh

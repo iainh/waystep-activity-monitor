@@ -61,6 +61,10 @@ const min_width = 24;
 /// depth, with a guide from its parent.
 pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: *State, count: usize, cells: anytype) Result {
     var res: Result = .{};
+    // The header, rows and sideways scroller make one box, its outer
+    // corners rounded once all are drawn.
+    const corners: ?ui.look.Corners = if (u.painting()) .save(u.canvas(), r.x, r.y, r.w, r.h) else null;
+    defer if (corners) |k| k.round(u.canvas(), u.theme.palette.outline);
     const hh = headerHeight(u);
     var lr: Rect = .{ .x = r.x, .y = r.y + hh - 1, .w = r.w, .h = r.h - hh + 1 };
     const row_h = u.theme.metrics.row_height;
@@ -212,7 +216,7 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
         }
     }
     const context = res.context;
-    res.list = u.list(Id.of(name, 0), lr, count, &st.list, Rows{ .u = u, .left = st.left, .columns = columns, .cells = cells }, .{});
+    res.list = u.list(Id.of(name, 0), lr, count, &st.list, Rows{ .u = u, .left = st.left, .columns = columns, .cells = cells }, .{ .square = true });
     if (context) res.list.clicked = true;
     return res;
 }

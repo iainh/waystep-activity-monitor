@@ -663,7 +663,8 @@ fn run(init: std.process.Init, start: ?Tab) !void {
     ui.scroller_arrows.* = .read(gpa, init.io, init.environ_map);
     app.lib = try gpa.create(toolkit.font.Library);
     app.lib.* = try toolkit.font.Library.init(gpa, .{});
-    const u = try Ui.init(gpa, app.lib, cfg);
+    var u = try Ui.init(gpa, app.lib, cfg);
+    u.theme.palette = .withAccent(ui.readAccent(gpa, init.io, init.environ_map));
     app.* = .{
         .disp = undefined,
         .win = undefined,

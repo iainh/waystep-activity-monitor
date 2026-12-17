@@ -213,8 +213,8 @@ pub const App = struct {
         const page = Perf.minSize(u);
         // The tabs and the page's frame around its contents.
         const inner = tabs.content(u, .{ .w = 1000, .h = 1000 }, page_tabs);
-        const w = @max(page[0], Procs.minWidth(u)) + 1000 - inner.w + 12;
-        const h = page[1] + 1000 - inner.h + 12 + statusHeight(u);
+        const w = @max(page[0], Procs.minWidth(u)) + 1000 - inner.w;
+        const h = page[1] + 1000 - inner.h + statusHeight(u);
         return .{ @max(w, 420), h };
     }
 
@@ -232,7 +232,7 @@ pub const App = struct {
         const height = app.win.height;
         u.fill(.{ .w = width, .h = height }, u.theme.palette.gray);
         const sh = statusHeight(u);
-        const body: Rect = .{ .x = 6, .y = 6, .w = width - 12, .h = height - 12 - sh };
+        const body: Rect = .{ .w = width, .h = height - sh };
 
         // While a dialog shows, the window only paints; the dialog has
         // the event.

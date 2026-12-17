@@ -15,6 +15,7 @@ const Id = ui.Id;
 const Rect = ui.Rect;
 const client = toolkit.client;
 const sys = @import("sys.zig");
+const helper = @import("helper.zig");
 const format = @import("format.zig");
 const tabs = ui.tabs;
 const procs_mod = @import("procs.zig");
@@ -53,6 +54,98 @@ const Dialog = union(enum) {
 /// How long a process asked to end has before it is made to.
 const kill_grace_s = 3;
 
+/// What the monitor asks the root helper to do to a process it was
+/// denied, through pkexec.
+const Elevation = struct {
+    proc: sys.Proc,
+    action: union(enum) {
+        /// End Process: SIGTERM, and SIGKILL later if it has not ended.
+        end,
+        /// SIGKILL to a process asked to end as administrator, which did
+        /// not; a failure is not shown.
+        kill_later,
+        signal: struct { sig: c_int, what: []const u8 },
+        nice: i8,
+    },
+
+    /// The helper's command line after its path: `signal PID STARTTIME
+    /// SIG` or `renice PID STARTTIME NICE`.
+    fn args(e: Elevation, buf: *[3][24:0]u8) [4][*:0]const u8 {
+        const p = e.proc;
+        const cmd: [*:0]const u8, const arg: i32 = switch (e.action) {
+            .end => .{ "signal", c.SIGTERM },
+            .kill_later => .{ "signal", c.SIGKILL },
+            .signal => |s| .{ "signal", s.sig },
+            .nice => |n| .{ "renice", n },
+        };
+        const pid = std.fmt.bufPrintSentinel(&buf[0], "{d}", .{p.pid}, 0) catch unreachable;
+        const start = std.fmt.bufPrintSentinel(&buf[1], "{d}", .{p.start}, 0) catch unreachable;
+        const last = std.fmt.bufPrintSentinel(&buf[2], "{d}", .{arg}, 0) catch unreachable;
+        return .{ cmd, pid.ptr, start.ptr, last.ptr };
+    }
+};
+
+/// How a run of pkexec and the helper ended.
+const Outcome = enum {
+    done,
+    /// The user cancelled polkit's prompt: nothing is said.
+    cancelled,
+    /// The process ended first, or its PID is another's now.
+    gone,
+    denied,
+    protected,
+    /// The helper refused its command line.
+    refused,
+    /// pkexec could not be started.
+    no_pkexec,
+    failed,
+
+    /// The child's exit status, or null if a signal ended it.
+    fn of(status: ?u8) Outcome {
+        const code = status orelse return .failed;
+        return switch (code) {
+            // pkexec's own: dismissed, and not authorized.
+            126 => .cancelled,
+            127 => .denied,
+            exec_failed => .no_pkexec,
+            else => switch (std.enums.fromInt(helper.Exit, code) orelse return .failed) {
+                .done => .done,
+                .gone => .gone,
+                .denied => .denied,
+                .protected => .protected,
+                .usage, .bad_signal, .bad_nice => .refused,
+                .failed => .failed,
+            },
+        };
+    }
+
+    /// The sentence that ends the message about it.
+    fn reason(o: Outcome) []const u8 {
+        return switch (o) {
+            .denied => "Access is denied.",
+            .protected => "The system's first process cannot be changed.",
+            .refused => "The administrator's helper refused the request.",
+            .no_pkexec => "pkexec, which runs it as administrator, could not be started.",
+            else => "It could not be done as administrator either.",
+        };
+    }
+
+    /// The exit status of a child that could not run pkexec.
+    const exec_failed = 120;
+};
+
+/// A child's exit status from waitpid's, or null if a signal ended it.
+fn exitStatus(status: c_int) ?u8 {
+    if (status & 0x7f != 0) return null;
+    return @intCast((status >> 8) & 0xff);
+}
+
+/// The program that runs the helper as root. Tests point
+/// WAYSTEP_ACTIVITY_MONITOR_PKEXEC at a stand-in.
+fn pkexecPath() [*:0]const u8 {
+    return c.getenv("WAYSTEP_ACTIVITY_MONITOR_PKEXEC") orelse "pkexec";
+}
+
 pub const App = struct {
     disp: *client.Display,
     win: *client.Surface,
@@ -81,8 +174,13 @@ pub const App = struct {
     /// end when asked.
     timer_fd: i32,
     kill_fd: i32,
-    /// Processes asked to end, made to when the kill timer fires.
-    ending: std.ArrayList(struct { pid: i32, start: u64 }) = .empty,
+    /// Processes asked to end, made to when the kill timer fires; as
+    /// administrator if they were asked as administrator.
+    ending: std.ArrayList(struct { proc: sys.Proc, elevated: bool }) = .empty,
+    /// What the root helper is to do, in turn: the first runs under
+    /// pkexec while `elevating` is set.
+    elevations: std.ArrayList(Elevation) = .empty,
+    elevating: ?c.pid_t = null,
     /// A process tree being ended, parents first.
     tree: std.ArrayList(sys.Proc) = .empty,
     /// The message the last dialog shows, kept here as it is built.
@@ -452,11 +550,13 @@ pub const App = struct {
     fn endProcess(app: *App, p: sys.Proc) void {
         sys.end(p.pid, false) catch |e| switch (e) {
             error.NoSuchProcess => {},
-            error.AccessDenied => app.showMessage("Unable to Terminate Process", "The operation could not be completed. Access is denied to \"{s}\" (PID {d}).", .{ p.name(), p.pid }),
+            // As administrator, it is made to end later if it succeeds.
+            error.AccessDenied => return if (!app.elevate(.{ .proc = p, .action = .end }))
+                app.showMessage("Unable to Terminate Process", "The operation could not be completed. Access is denied to \"{s}\" (PID {d}).", .{ p.name(), p.pid }),
             error.Failed => app.showMessage("Unable to Terminate Process", "The operation could not be completed.", .{}),
         };
         if (app.dialog != .none) return;
-        app.killLater(&.{p});
+        app.killLater(&.{p}, false);
         app.sampleNow();
     }
 
@@ -475,10 +575,15 @@ pub const App = struct {
             }
             sys.end(p.pid, false) catch |e| switch (e) {
                 error.NoSuchProcess => {},
-                else => denied += 1,
+                // Asked as administrator after the others, in the same
+                // order.
+                error.AccessDenied => if (!app.elevate(.{ .proc = p, .action = .end })) {
+                    denied += 1;
+                },
+                error.Failed => denied += 1,
             };
         }
-        app.killLater(app.tree.items);
+        app.killLater(app.tree.items, false);
         if (me != null) sys.end(self, false) catch {};
         if (denied > 0) app.showMessage("Unable to Terminate Process", "{d} of the {d} processes in the tree of \"{s}\" (PID {d}) could not be ended. Access is denied.", .{ denied, app.tree.items.len, root.name(), root.pid });
         app.sampleNow();
@@ -489,7 +594,8 @@ pub const App = struct {
         if (!sys.alive(p.pid, p.start)) return;
         sys.signal(p.pid, sig) catch |e| switch (e) {
             error.NoSuchProcess => {},
-            error.AccessDenied => app.showMessage("Unable to Signal Process", "{s} could not be done to \"{s}\" (PID {d}). Access is denied.", .{ what, p.name(), p.pid }),
+            error.AccessDenied => if (!app.elevate(.{ .proc = p, .action = .{ .signal = .{ .sig = sig, .what = what } } }))
+                app.showMessage("Unable to Signal Process", "{s} could not be done to \"{s}\" (PID {d}). Access is denied.", .{ what, p.name(), p.pid }),
             error.Failed => app.showMessage("Unable to Signal Process", "{s} could not be done to \"{s}\" (PID {d}).", .{ what, p.name(), p.pid }),
         };
         app.sampleNow();
@@ -499,18 +605,94 @@ pub const App = struct {
         if (!sys.alive(p.pid, p.start)) return;
         sys.setNice(p.pid, nice) catch |e| switch (e) {
             error.NoSuchProcess => {},
-            error.AccessDenied => app.showMessage("Unable to Change Priority", "The priority of \"{s}\" (PID {d}) could not be changed. Access is denied: raising a priority needs administrator rights (CAP_SYS_NICE), and only your own processes can be lowered.", .{ p.name(), p.pid }),
+            error.AccessDenied => if (!app.elevate(.{ .proc = p, .action = .{ .nice = nice } }))
+                app.showMessage("Unable to Change Priority", "The priority of \"{s}\" (PID {d}) could not be changed. Access is denied.", .{ p.name(), p.pid }),
             error.Failed => app.showMessage("Unable to Change Priority", "The priority of \"{s}\" (PID {d}) could not be changed.", .{ p.name(), p.pid }),
         };
         app.sampleNow();
     }
 
-    /// Makes `procs` end if they have not in a few seconds.
-    fn killLater(app: *App, procs: []const sys.Proc) void {
-        for (procs) |p| app.ending.append(gpa, .{ .pid = p.pid, .start = p.start }) catch {};
+    /// Makes `procs` end if they have not in a few seconds; as
+    /// administrator if `elevated`, as they were asked to.
+    fn killLater(app: *App, procs: []const sys.Proc, elevated: bool) void {
+        for (procs) |p| app.ending.append(gpa, .{ .proc = p, .elevated = elevated }) catch {};
         var spec = std.mem.zeroes(c.struct_itimerspec);
         spec.it_value.tv_sec = kill_grace_s;
         _ = c.timerfd_settime(app.kill_fd, 0, &spec, null);
+    }
+
+    /// Asks the root helper to do `e`, through pkexec and so polkit's
+    /// prompt, after any asked before; false if it would only be refused.
+    fn elevate(app: *App, e: Elevation) bool {
+        if (e.proc.pid <= 1) return false;
+        app.elevations.append(gpa, e) catch return false;
+        if (app.elevating == null) app.startElevation();
+        return true;
+    }
+
+    /// Runs pkexec on the helper for the first elevation queued. The
+    /// window goes on while it waits for the user.
+    fn startElevation(app: *App) void {
+        while (app.elevations.items.len > 0) {
+            const e = app.elevations.items[0];
+            var bufs: [3][24:0]u8 = undefined;
+            const a = e.args(&bufs);
+            const argv = [_:null]?[*:0]const u8{ pkexecPath(), build_options.helper, a[0], a[1], a[2], a[3] };
+            const null_fd = c.open("/dev/null", c.O_RDWR | c.O_CLOEXEC);
+            const pid = c.fork();
+            if (pid == 0) {
+                if (null_fd >= 0) _ = c.dup2(null_fd, 0);
+                _ = c.execvp(argv[0].?, @ptrCast(&argv));
+                c._exit(Outcome.exec_failed);
+            }
+            if (null_fd >= 0) _ = c.close(null_fd);
+            if (pid > 0) {
+                const rc = std.os.linux.pidfd_open(pid, 0);
+                if (std.os.linux.errno(rc) == .SUCCESS) {
+                    const fd: i32 = @intCast(rc);
+                    app.elevating = pid;
+                    app.disp.watch(fd, app, onElevated);
+                    return;
+                }
+                // Not to be watched: waited for here instead.
+                var status: c_int = 0;
+                _ = c.waitpid(pid, &status, 0);
+                app.finishElevation(exitStatus(status));
+            } else app.finishElevation(Outcome.exec_failed);
+        }
+    }
+
+    fn onElevated(ctx: *anyopaque, fd: i32) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        const child = app.elevating orelse return;
+        app.disp.unwatch(fd);
+        _ = c.close(fd);
+        var status: c_int = 0;
+        _ = c.waitpid(child, &status, 0);
+        app.elevating = null;
+        app.finishElevation(exitStatus(status));
+        app.startElevation();
+    }
+
+    /// Reports how the first elevation queued went, and takes it off.
+    fn finishElevation(app: *App, status: ?u8) void {
+        const e = app.elevations.orderedRemove(0);
+        const p = e.proc;
+        const o = Outcome.of(status);
+        switch (o) {
+            .done => if (e.action == .end) app.killLater(&.{p}, true),
+            // Nothing more is asked: a tree's other processes would only
+            // ask again.
+            .cancelled => app.elevations.clearRetainingCapacity(),
+            .gone => {},
+            else => switch (e.action) {
+                .end => app.showMessage("Unable to Terminate Process", "The operation could not be completed for \"{s}\" (PID {d}). {s}", .{ p.name(), p.pid, o.reason() }),
+                .kill_later => {},
+                .signal => |s| app.showMessage("Unable to Signal Process", "{s} could not be done to \"{s}\" (PID {d}). {s}", .{ s.what, p.name(), p.pid, o.reason() }),
+                .nice => app.showMessage("Unable to Change Priority", "The priority of \"{s}\" (PID {d}) could not be changed. {s}", .{ p.name(), p.pid, o.reason() }),
+            },
+        }
+        app.sampleNow();
     }
 
     // ---- the window's callbacks ----
@@ -556,7 +738,9 @@ pub const App = struct {
     fn onKillTimer(ctx: *anyopaque, fd: i32) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         client.drain(fd);
-        for (app.ending.items) |e| if (sys.alive(e.pid, e.start)) sys.end(e.pid, true) catch {};
+        for (app.ending.items) |e| if (sys.alive(e.proc.pid, e.proc.start)) sys.end(e.proc.pid, true) catch |err| {
+            if (err == error.AccessDenied and e.elevated) _ = app.elevate(.{ .proc = e.proc, .action = .kill_later });
+        };
         app.ending.clearRetainingCapacity();
         app.sampleNow();
     }
@@ -701,7 +885,43 @@ fn run(init: std.process.Init, start: ?Tab) !void {
     app.disp.run();
 }
 
+test "pkexec's and the helper's exit statuses say what happened" {
+    try std.testing.expectEqual(Outcome.done, Outcome.of(0));
+    try std.testing.expectEqual(Outcome.cancelled, Outcome.of(126));
+    try std.testing.expectEqual(Outcome.denied, Outcome.of(127));
+    try std.testing.expectEqual(Outcome.gone, Outcome.of(@intFromEnum(helper.Exit.gone)));
+    try std.testing.expectEqual(Outcome.denied, Outcome.of(@intFromEnum(helper.Exit.denied)));
+    try std.testing.expectEqual(Outcome.protected, Outcome.of(@intFromEnum(helper.Exit.protected)));
+    try std.testing.expectEqual(Outcome.refused, Outcome.of(@intFromEnum(helper.Exit.bad_nice)));
+    try std.testing.expectEqual(Outcome.no_pkexec, Outcome.of(Outcome.exec_failed));
+    try std.testing.expectEqual(Outcome.failed, Outcome.of(1));
+    try std.testing.expectEqual(Outcome.failed, Outcome.of(null));
+    try std.testing.expectEqual(@as(?u8, 126), exitStatus(126 << 8));
+    try std.testing.expectEqual(@as(?u8, null), exitStatus(c.SIGKILL));
+}
+
+test "the helper is asked by PID, start time and signal or nice value" {
+    var p: sys.Proc = .{ .pid = 4321, .start = 98765 };
+    var bufs: [3][24:0]u8 = undefined;
+    const a = (Elevation{ .proc = p, .action = .{ .nice = -10 } }).args(&bufs);
+    try std.testing.expectEqualStrings("renice", std.mem.span(a[0]));
+    try std.testing.expectEqualStrings("4321", std.mem.span(a[1]));
+    try std.testing.expectEqualStrings("98765", std.mem.span(a[2]));
+    try std.testing.expectEqualStrings("-10", std.mem.span(a[3]));
+    p.pid = 7;
+    const k = (Elevation{ .proc = p, .action = .kill_later }).args(&bufs);
+    try std.testing.expectEqualStrings("signal", std.mem.span(k[0]));
+    try std.testing.expectEqualStrings("9", std.mem.span(k[3]));
+    // Every signal the monitor sends is one the helper takes.
+    for ([_]c_int{ c.SIGTERM, c.SIGKILL, c.SIGSTOP, c.SIGCONT, c.SIGHUP, c.SIGINT }) |sig| {
+        var b: [24]u8 = undefined;
+        const s = try std.fmt.bufPrint(&b, "{d}", .{sig});
+        try std.testing.expect(helper.parse(&.{ "signal", "2", "0", s }) == .ok);
+    }
+}
+
 test {
+    _ = @import("helper.zig");
     _ = @import("sys.zig");
     _ = @import("graph.zig");
     _ = @import("format.zig");

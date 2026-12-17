@@ -27,9 +27,30 @@ pub fn build(b: *std.Build) void {
     tc.addIncludePath(protocols.include);
     const c_mod = tc.createModule();
 
-    const opts = b.addOptions();
-    opts.addOption([]const u8, "version", zon.version);
-    const build_options_mod = opts.createModule();
+    // The root helper, which the monitor runs with pkexec when it may not
+    // signal or renice a process itself, and the polkit action that lets
+    // pkexec run it, which names it by the path it is installed at.
+    const helper_path = "libexec/waystep-activity-monitor-helper";
+    const build_options = subst(b, b.path("src/build_options.zig.in"), "build_options.zig", &.{
+        .{ "@version@", .{ .text = zon.version } },
+        .{ "@helper@", deployed(b, helper_path) },
+    });
+    const build_options_mod = b.createModule(.{ .root_source_file = build_options });
+    const helper = b.addExecutable(.{
+        .name = "waystep-activity-monitor-helper",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/helper.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = optimize != .debug,
+            .single_threaded = true,
+        }),
+    });
+    b.getInstallStep().dependOn(&b.addInstallArtifact(helper, .{ .dest_dir = .{ .override = .{ .custom = "libexec" } } }).step);
+    const policy = subst(b, b.path("data/org.waystep.activity-monitor.policy.in"), "org.waystep.activity-monitor.policy", &.{
+        .{ "@helper@", deployed(b, helper_path) },
+    });
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(policy, .{ .custom = datadir }, "polkit-1/actions/org.waystep.activity-monitor.policy").step);
 
     const toolkit = wstk.module("wstk");
     toolkit.addImport("c", c_mod);
@@ -62,3 +83,31 @@ pub fn build(b: *std.Build) void {
 }
 
 const zon = @import("build.zig.zon");
+
+/// A replacement for `subst`: fixed text, or a path under the deployed
+/// prefix.
+const Value = union(enum) { text: []const u8, path: std.Build.LazyPath };
+const Replacement = struct { []const u8, Value };
+
+fn deployed(b: *std.Build, sub_path: []const u8) Value {
+    return .{ .path = b.graph.path(.deployed_prefix, sub_path) };
+}
+
+/// `sed -e s:PLACEHOLDER:VALUE:` over `source`, as WayStep's build fills
+/// in its build options: a path has its "DIR/../" parts removed.
+fn subst(b: *std.Build, source: std.Build.LazyPath, basename: []const u8, replacements: []const Replacement) std.Build.LazyPath {
+    const sed = b.addSystemCommand(&.{"sed"});
+    for (replacements, 0..) |r, i| switch (r[1]) {
+        .text => |text| sed.addArgs(&.{ "-e", b.fmt("s|{s}|{s}|", .{ r[0], text }) }),
+        .path => |path| {
+            sed.addArg("-e");
+            sed.addDirectoryArg2(path, .{
+                .prefix = b.fmt("/{s}/{{s|{s}|", .{ r[0], r[0] }),
+                .suffix = b.fmt("|;:p{d};s|/[^/][^/]*/\\.\\./|/|;tp{d};}}", .{ i, i }),
+                .make_absolute = true,
+            });
+        },
+    };
+    sed.addFileArg(source);
+    return sed.captureStdOut(.{ .basename = basename });
+}

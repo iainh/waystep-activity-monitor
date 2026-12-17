@@ -1,0 +1,3 @@
+pub const version = "@version@";
+/// The root helper the monitor runs with pkexec, where it is installed.
+pub const helper = "@helper@";

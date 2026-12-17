@@ -8,7 +8,7 @@ centre.
 | Tab | What it shows |
 | --- | --- |
 | Applications | The windows open on the desktop, each with its program's icon, through wlr-foreign-toplevel-management. End Task closes one, Switch To (or a double click) brings it forward, and New Task starts a command with the shell. A right click on a window opens a menu: Switch To, Minimize or Restore, Maximize or Restore Size, End Task, Go To Process, and Get Info. The compositor does not say which process owns a window, so Go To Process and Get Info pick a process named after the window's app ID or its desktop entry's command, preferring the one that started the others. |
-| Processes | Every process with its program's icon (from its desktop entry, else a plain window), name, user, PID, share of all the processors, processor time and memory. Click a title to sort by it, again to reverse; drag the edge between titles, where the pointer becomes a resize arrow, to resize a column. Select Columns adds each process's state (Running, Sleeping, Disk Wait, Stopped, Zombie and so on), nice value, thread count and parent's PID, or hides any column but Image Name; columns wider than the list scroll sideways. Show tree puts each process under its parent, siblings in the sort order. My processes hides the processes other users run, leaving those of the user running the monitor. End Process (or Delete) asks first, sends SIGTERM, and SIGKILL if the process has not ended three seconds later; End Process Tree (or Shift+Delete) does the same to the process and every process under it, parents first so none starts a child in place of one ended. A right click on a process opens a menu: End Process, End Process Tree, Kill Now (SIGKILL, after asking), Suspend or Resume (SIGSTOP and SIGCONT), Hang Up (SIGHUP, which makes many daemons reload) and Interrupt (SIGINT), and Task Manager's five priorities as nice values (-10, -5, 0, 5 and 19), with a check beside the nearest to the process's own. Raising a priority needs CAP_SYS_NICE. The monitor and the compositor cannot be suspended, as nothing could resume them from the desktop. Get Info, at the end of the menu, opens a window with the process's path, command line, working folder, parent, start time, peak and swapped memory, its open files, the libraries and other files mapped into it, its environment variables, and its resource limits. Another user's process shows only what the kernel lets anyone read, which includes its limits but not its environment. |
+| Processes | Every process with its program's icon (from its desktop entry, else a plain window), name, user, PID, share of all the processors, processor time and memory. Click a title to sort by it, again to reverse; drag the edge between titles, where the pointer becomes a resize arrow, to resize a column. Select Columns adds each process's state (Running, Sleeping, Disk Wait, Stopped, Zombie and so on), nice value, thread count and parent's PID, or hides any column but Image Name; columns wider than the list scroll sideways. Show tree puts each process under its parent, siblings in the sort order. My processes hides the processes other users run, leaving those of the user running the monitor. End Process (or Delete) asks first, sends SIGTERM, and SIGKILL if the process has not ended three seconds later; End Process Tree (or Shift+Delete) does the same to the process and every process under it, parents first so none starts a child in place of one ended. A right click on a process opens a menu: End Process, End Process Tree, Kill Now (SIGKILL, after asking), Suspend or Resume (SIGSTOP and SIGCONT), Hang Up (SIGHUP, which makes many daemons reload) and Interrupt (SIGINT), and Task Manager's five priorities as nice values (-10, -5, 0, 5 and 19), with a check beside the nearest to the process's own. When the kernel refuses one of these, as it does for another user's process or for raising a priority, which needs CAP_SYS_NICE, the monitor asks again as administrator, as macOS's Activity Monitor does: it runs its helper with `pkexec`, whose polkit prompt the session's agent shows, while the list goes on updating. Cancelling the prompt does nothing; if the helper fails too, the message says why. The monitor and the compositor cannot be suspended, as nothing could resume them from the desktop. Get Info, at the end of the menu, opens a window with the process's path, command line, working folder, parent, start time, peak and swapped memory, its open files, the libraries and other files mapped into it, its environment variables, and its resource limits. Another user's process shows only what the kernel lets anyone read, which includes its limits but not its environment. |
 | Performance | The processors' use now and over time, memory's, and the totals, physical memory, commit charge and kernel memory in KiB. Kernel times adds the kernel's share as a red line; One graph per CPU shows each processor's. Below them, Linux's load average and a graph of pressure stalls: the share of each sample in which some task waited for a processor, for memory or for I/O (`/proc/pressure`), scaled to a round percentage above the highest. Update speed samples every half second, second or four seconds, or pauses. |
 | Networking | A graph of each adapter's bytes received and sent, scaled to a round figure above what it carried, over a table of the adapters with their use of the link, link speed, rates and state. The loopback adapter is left out. |
 | Disks | A graph of each disk's active time over a table of the disks with their model, active time, read and write rates and capacity. Partitions, loop devices, RAM disks and drives without media are left out. |
@@ -65,16 +65,30 @@ Beyond their requirements it needs `wayland-client` and
 zig build -Doptimize=ReleaseSafe --prefix /usr/local install
 ```
 
+This installs, beside the program, its root helper as
+`libexec/waystep-activity-monitor-helper` and the polkit action that lets
+`pkexec` run it, `org.waystep.activity-monitor.manage-processes`, as
+`share/polkit-1/actions/org.waystep.activity-monitor.policy`, which names
+the helper by its installed path. Active sessions are asked for an
+administrator's password once, kept for a few minutes. The helper takes
+only `signal PID STARTTIME SIG` and `renice PID STARTTIME NICE`, where
+STARTTIME is field 22 of `/proc/PID/stat`; it holds the process with a
+pidfd, reads its start time again, and refuses if it differs, so a PID
+used again by another process is never hit. It also refuses PID 1 and
+below, signals other than those the menu sends (TERM, KILL, STOP, CONT,
+HUP and INT), nice values outside -20 to 19, and anything malformed, each
+with its own exit status. It links no toolkit and no libc.
+
 Built with ReleaseSafe, at the normal speed with 500 processes, a sample
 takes about 2 ms and a frame 2.5 ms, and it uses about 15 MB of memory.
 
 ## Testing
 
-`zig build test` runs the unit tests: the `/proc` and `/sys` parsers, the graph and
+`zig build test` runs the unit tests: the `/proc` and `/sys` parsers, the helper's checks of its command line, the graph and
 meter, sorting, and the number formats. `scripts/ui-test.sh` drives the
 window in a headless WayStep: it sorts the process list, ends processes
 (one ignoring SIGTERM) and a process tree, suspends, resumes and
-lowers the priority of one from its menu, opens its Get Info, cancels the dialog, turns on the Performance
+lowers the priority of one from its menu, raises it through a stand-in for `pkexec` (`WAYSTEP_ACTIVITY_MONITOR_PKEXEC`) that records the helper's command line and then cancels or runs it unprivileged, opens its Get Info, cancels the dialog, turns on the Performance
 options, and selects a disk and a power source. `scripts/capture.sh` captures each tab; `OUTPUTS=1280x1024@2`
 captures them at scale 2, and `TABS="disks"` only the tabs named. Both need WayStep built in `../waystep/zig-out`
 and write captures to `.amp/in/artifacts`.

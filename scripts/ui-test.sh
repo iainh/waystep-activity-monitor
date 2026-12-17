@@ -4,6 +4,8 @@
 # that ignores SIGTERM, which is killed after three seconds), ends a
 # process and its children with End Process Tree, shows the tree,
 # suspends, resumes and lowers the priority of a process from its menu,
+# raises it as administrator through a stand-in for pkexec (cancelled,
+# then denied),
 # turns on the Performance tab's options, and visits Networking, Disks
 # and Power.
 #
@@ -71,7 +73,14 @@ cp "$(command -v sleep)" "$TMP/!!stubborn"
 VICTIM=$!
 sleep 0.5
 
-"$AM" --tab processes >"$TMP/am.log" 2>&1 &
+# A stand-in for pkexec, which records what it is asked to run and then
+# cancels, as the user would at polkit's prompt, or runs it as this user.
+printf '%s\n' '#!/bin/sh' 'set -eu' \
+	"printf '%s\\n' \"\$*\" >>'$TMP/pkexec.args'" \
+	"case \$(cat '$TMP/pkexec.mode') in cancel) sleep 2; exit 126 ;; esac" \
+	'exec "$@"' >"$TMP/pkexec"
+chmod +x "$TMP/pkexec"
+WAYSTEP_ACTIVITY_MONITOR_PKEXEC="$TMP/pkexec" "$AM" --tab processes >"$TMP/am.log" 2>&1 &
 AMPID=$!
 sleep 1.5
 ctl capture "$ART/ui-start.png"
@@ -154,6 +163,33 @@ menu
 item 9 2
 NICE=$(awk '{ s = $0; sub(/.*\) /, "", s); split(s, f, " "); print f[17] }' "/proc/$SIG/stat")
 check "Below Normal Priority sets its nice value to 5" 5 "$NICE"
+# High Priority needs CAP_SYS_NICE, so it is asked of the administrator:
+# pkexec runs the helper with the process's PID and start time. While
+# polkit's prompt waits, the window goes on: its menu opens.
+nice_of() { awk '{ s = $0; sub(/.*\) /, "", s); split(s, f, " "); print f[17] }' "/proc/$1/stat"; }
+START=$(awk '{ s = $0; sub(/.*\) /, "", s); split(s, f, " "); print f[20] }' "/proc/$SIG/stat")
+HELPER=$ROOT/zig-out/libexec/waystep-activity-monitor-helper
+echo cancel >"$TMP/pkexec.mode"
+menu
+item 6 2
+ctl capture "$ART/ui-elevating.png"
+menu
+ctl capture "$ART/ui-elevating-menu.png"
+ctl key Escape
+check "the window answers while pkexec waits" yes "$(cmp -s "$ART/ui-elevating.png" "$ART/ui-elevating-menu.png" || echo yes)"
+sleep 2.5
+check "pkexec is asked to run the helper" "$HELPER renice $SIG $START -10" "$(cat "$TMP/pkexec.args" 2>/dev/null)"
+check "Cancel leaves its priority" 5 "$(nice_of $SIG)"
+ctl capture "$ART/ui-elevation-cancelled.png"
+# The helper, run as this user, is denied too, and says so.
+echo run >"$TMP/pkexec.mode"
+menu
+item 6 2
+sleep 1
+ctl capture "$ART/ui-elevation-denied.png"
+check "a denied helper leaves its priority" 5 "$(nice_of $SIG)"
+ctl key Return
+sleep 0.3
 # Get Info, the last item after three separators, opens its window.
 menu
 item 11 3

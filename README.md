@@ -57,7 +57,7 @@ can read them.
 It builds against [wstk](https://github.com/iainh/wstk), the WayStep Toolkit, which `zig build`
 fetches at the version `build.zig.zon` pins (`zig build --fork=../wstk`
 uses a checkout instead) and which provides the widgets and fonts, and
-reads one protocol from a WayStep source tree beside it (`../waystep`).
+the client code of the wlroots foreign toplevel protocol.
 Beyond their requirements it needs `wayland-client` and
 `wayland-protocols`.
 

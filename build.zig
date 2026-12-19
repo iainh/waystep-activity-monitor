@@ -4,17 +4,10 @@ const wstk_build = @import("wstk");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    // wlroots protocols WayStep implements, from its tree.
-    const waystep = b.dependency("waystep", .{ .target = target, .optimize = optimize });
     // wstk, the WayStep Toolkit: widgets, text, raster images, defaults
     // domains and themes, built from its source tree.
     const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize });
     const datadir = b.option([]const u8, "datadir", "Data directory, relative to the prefix (default: share)") orelse "share";
-
-    // The protocol the activity monitor uses beyond wstk's.
-    const protocols = wstk_build.clientProtocols(b, &.{
-        .{ waystep.path("protocol/wlr-foreign-toplevel-management-unstable-v1.xml"), "wlr-foreign-toplevel-management-unstable-v1" },
-    });
 
     // One "c" module for the activity monitor and the toolkit, so both
     // see the same C types.
@@ -24,7 +17,6 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     wstk_build.addIncludes(wstk, tc);
-    tc.addIncludePath(protocols.include);
     const c_mod = tc.createModule();
 
     // The root helper, which the monitor runs with pkexec when it may not
@@ -66,7 +58,6 @@ pub fn build(b: *std.Build) void {
             .{ .name = "toolkit", .module = toolkit },
         },
     });
-    for (protocols.glue) |g| mod.addCSourceFile(.{ .file = g });
     const exe = b.addExecutable(.{ .name = "waystep-activity-monitor", .root_module = mod });
     b.installArtifact(exe);
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("data/waystep-activity-monitor.desktop"), .{ .custom = datadir }, "applications/waystep-activity-monitor.desktop").step);

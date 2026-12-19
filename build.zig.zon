@@ -4,13 +4,11 @@
     .fingerprint = 0x235260b9610f28a3,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        // WayStep's tree, for wlroots protocols it implements.
-        .waystep = .{ .path = "../waystep" },
         // wstk, the WayStep Toolkit. To build against a local checkout,
         // run zig build --fork=../wstk.
         .wstk = .{
-            .url = "git+https://github.com/iainh/wstk?ref=v0.2.3#d5c88c5a569377a356bdd039593c060a69561af9",
-            .hash = "wstk-0.2.3--GnrrdAxFgAEDjniBedLxdtVrjeeHS3qIGDP7QTNPuzy",
+            .url = "git+https://github.com/iainh/wstk?ref=v0.2.7#746813b9393d2d2f82eb60f2a3646e1fb74a9467",
+            .hash = "wstk-0.2.7--GnrrWLuFgCU4CSitZiwti8UuiI6gI0-POeKRnSilV9n",
         },
     },
     .paths = .{

@@ -376,19 +376,13 @@ pub const App = struct {
         return null;
     }
 
-    /// A dialog's frame at `r`. On a scaled output the window's text and
-    /// pictures are drawn at device pixels only when the paint is flushed,
-    /// so the window under the dialog is flushed first, or its text would
-    /// be drawn over the dialog.
+    /// A dialog's frame at `r`.
     fn dialogFrame(app: *App, r: Rect) void {
         const u = &app.ui;
         // What lies under the dialog cannot be resized.
         u.cursor = .default;
         if (!u.painting()) return;
-        if (app.paint_to) |p| {
-            p.flush(null);
-            app.dialog_rect = r;
-        }
+        if (app.paint_to != null) app.dialog_rect = r;
         u.fill(r, u.theme.palette.gray);
         u.canvas().outline(r, u.theme.palette.black);
         u.relief(r.inset(1), .raised);

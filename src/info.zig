@@ -316,7 +316,7 @@ pub const Info = struct {
         }
     };
 
-    /// Rows of text, such as the environment's and the limits'.
+    /// Rows of text, such as the environment's.
     fn Rows(comptime n: usize) type {
         return struct {
             rows: []const [n][]const u8,
@@ -325,6 +325,17 @@ pub const Info = struct {
             }
         };
     }
+
+    /// The limits, their numbers in threes as the monitor's others are.
+    const LimitRows = struct {
+        rows: []const [4][]const u8,
+        pub fn text(t: LimitRows, row: usize, col: usize, buf: *[256]u8) []const u8 {
+            const s = t.rows[row][col];
+            // Of realtime timeouts.
+            if (col == 3 and std.mem.eql(u8, s, "us")) return "µs";
+            return format.thousands(buf, std.fmt.parseInt(u64, s, 10) catch return s);
+        }
+    };
 
     const Libs = struct {
         info: *const Info,
@@ -389,7 +400,7 @@ pub const Info = struct {
                 if (res.sorted) sortRows(2, info.env.items, info.env_state);
             },
             4 => if (info.limits_denied) note(u, area, info.missing()) else {
-                const res = table.table(u, "info-limits", area, &info.limit_cols, &info.limit_state, info.limits.items.len, Rows(4){ .rows = info.limits.items });
+                const res = table.table(u, "info-limits", area, &info.limit_cols, &info.limit_state, info.limits.items.len, LimitRows{ .rows = info.limits.items });
                 if (res.sorted) sortRows(4, info.limits.items, info.limit_state);
             },
             else => if (info.libs_denied) note(u, area, info.missing()) else if (info.libs.items.len == 0) note(u, area, if (info.kernelThread()) "Nothing is mapped into a kernel thread." else gone) else {

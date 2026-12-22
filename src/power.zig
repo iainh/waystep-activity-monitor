@@ -105,13 +105,13 @@ pub const Power = struct {
         return switch (@as(Column, @enumFromInt(col))) {
             .name => p.label.get(),
             .kind => p.kind.title(),
-            .state => if (p.state.len > 0) p.state.get() else "-",
+            .state => if (p.state.len > 0) p.state.get() else format.none,
             .power => format.watts(buf, p.watts),
             .charge => share(buf, p.charge),
             .time => format.timeLeft(buf, p.seconds_left),
             .health => share(buf, p.health),
-            .cycles => if (p.cycles) |n| (std.fmt.bufPrint(buf, "{d}", .{n}) catch "?") else "-",
-            .temp => if (p.celsius) |t| (std.fmt.bufPrint(buf, "{d:.1} °C", .{t}) catch "?") else "-",
+            .cycles => if (p.cycles) |n| (std.fmt.bufPrint(buf, "{d}", .{n}) catch "?") else format.none,
+            .temp => if (p.celsius) |t| (std.fmt.bufPrint(buf, "{d:.1} °C", .{t}) catch "?") else format.none,
         };
     }
 
@@ -176,8 +176,8 @@ pub const Power = struct {
     }
 };
 
-/// A share from 0 to 1 as a whole percentage, or "-".
+/// A share from 0 to 1 as a whole percentage, or "–".
 fn share(buf: []u8, v: ?f32) []const u8 {
-    const x = v orelse return "-";
+    const x = v orelse return format.none;
     return std.fmt.bufPrint(buf, "{d} %", .{@as(u32, @intFromFloat(@round(@max(0, x) * 100)))}) catch "?";
 }

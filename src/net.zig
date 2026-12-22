@@ -91,7 +91,7 @@ pub const Net = struct {
         const d = n.dev(row);
         return switch (@as(Column, @enumFromInt(col))) {
             .name => d.name.get(),
-            .use => if (utilization(d)) |u| (std.fmt.bufPrint(buf, "{d:.2} %", .{u * 100}) catch "?") else "-",
+            .use => if (utilization(d)) |u| (std.fmt.bufPrint(buf, "{d:.2} %", .{u * 100}) catch "?") else format.none,
             .speed => format.linkSpeed(buf, d.speed),
             .received => format.rate(buf, d.rx_rate),
             .sent => format.rate(buf, d.tx_rate),

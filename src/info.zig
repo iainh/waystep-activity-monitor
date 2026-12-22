@@ -425,7 +425,7 @@ pub const Info = struct {
         var tb: [32]u8 = undefined;
         const kb = struct {
             fn f(al: Allocator, buf: []u8, v: ?u64) []const u8 {
-                return std.fmt.allocPrint(al, "{s} K", .{format.thousands(buf, v orelse return "-")}) catch "";
+                return std.fmt.allocPrint(al, "{s} K", .{format.thousands(buf, v orelse return format.none)}) catch "";
             }
         }.f;
         const rows = [_][2][]const u8{
@@ -444,7 +444,7 @@ pub const Info = struct {
             .{ "Peak memory", kb(a, &n1, info.peak_kb) },
             .{ "Swapped out", kb(a, &n2, info.swap_kb) },
             .{ "Threads", std.fmt.allocPrint(a, "{d}", .{p.threads}) catch "" },
-            .{ "Open files", if (info.files_denied) "-" else std.fmt.allocPrint(a, "{d}", .{info.files.items.len}) catch "" },
+            .{ "Open files", if (info.files_denied) format.none else std.fmt.allocPrint(a, "{d}", .{info.files.items.len}) catch "" },
         };
         var labels: [rows.len][]const u8 = undefined;
         for (rows, 0..) |row, i| labels[i] = row[0];

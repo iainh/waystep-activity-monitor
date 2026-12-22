@@ -2,6 +2,9 @@
 
 const std = @import("std");
 
+/// Shown for a figure that is not known; tables draw it in grey.
+pub const none = "–";
+
 /// `n` with a comma between each group of three digits: 48,578,592.
 pub fn thousands(buf: []u8, n: u64) []const u8 {
     var digits: [32]u8 = undefined;
@@ -63,7 +66,7 @@ pub fn rate(buf: []u8, v: f64) []const u8 {
 
 /// A link's speed from megabits a second: 100 Mbps, 2.5 Gbps.
 pub fn linkSpeed(buf: []u8, mbps: ?u32) []const u8 {
-    const m = mbps orelse return "-";
+    const m = mbps orelse return none;
     if (m >= 1000) {
         if (m % 1000 == 0) return std.fmt.bufPrint(buf, "{d} Gbps", .{m / 1000}) catch "?";
         return std.fmt.bufPrint(buf, "{d:.1} Gbps", .{@as(f64, @floatFromInt(m)) / 1000}) catch "?";
@@ -81,9 +84,9 @@ pub fn rateScale(peak: f64) f64 {
     return 1024 * unit;
 }
 
-/// Power: 7.7 W, one decimal below 100; "-" when it is not known.
+/// Power: 7.7 W, one decimal below 100; "–" when it is not known.
 pub fn watts(buf: []u8, w: ?f32) []const u8 {
-    const v = w orelse return "-";
+    const v = w orelse return none;
     if (v >= 99.95) return std.fmt.bufPrint(buf, "{d:.0} W", .{v}) catch "?";
     return std.fmt.bufPrint(buf, "{d:.1} W", .{v}) catch "?";
 }
@@ -98,10 +101,10 @@ pub fn wattScale(peak: f32) f32 {
     return unit;
 }
 
-/// Time left in hours and minutes: 10 h 14 min, 45 min; "-" when it is
+/// Time left in hours and minutes: 10 h 14 min, 45 min; "–" when it is
 /// not known.
 pub fn timeLeft(buf: []u8, seconds: ?u32) []const u8 {
-    const s = seconds orelse return "-";
+    const s = seconds orelse return none;
     const m = (s + 30) / 60;
     if (m < 60) return std.fmt.bufPrint(buf, "{d} min", .{m}) catch "?";
     return std.fmt.bufPrint(buf, "{d} h {d} min", .{ m / 60, m % 60 }) catch "?";
@@ -124,7 +127,7 @@ test "a pressure graph's scale is a round percentage above its peak" {
 
 test "power reads in watts, its graph's scale is round, and time left in hours and minutes" {
     var buf: [32]u8 = undefined;
-    try testing.expectEqualStrings("-", watts(&buf, null));
+    try testing.expectEqualStrings(none, watts(&buf, null));
     try testing.expectEqualStrings("0.0 W", watts(&buf, 0.0001));
     try testing.expectEqualStrings("7.7 W", watts(&buf, 7.742));
     try testing.expectEqualStrings("120 W", watts(&buf, 120.4));
@@ -132,7 +135,7 @@ test "power reads in watts, its graph's scale is round, and time left in hours a
     try testing.expectEqual(@as(f32, 10), wattScale(7.7));
     try testing.expectEqual(@as(f32, 20), wattScale(10.5));
     try testing.expectEqual(@as(f32, 500), wattScale(240));
-    try testing.expectEqualStrings("-", timeLeft(&buf, null));
+    try testing.expectEqualStrings(none, timeLeft(&buf, null));
     try testing.expectEqualStrings("45 min", timeLeft(&buf, 45 * 60));
     try testing.expectEqualStrings("10 h 14 min", timeLeft(&buf, 36840));
     // 59 minutes 40 seconds rounds up to the hour.
@@ -152,7 +155,7 @@ test "bytes are shown in the largest unit that keeps a figure of one or more" {
 
 test "link speeds read in megabits or gigabits" {
     var buf: [32]u8 = undefined;
-    try testing.expectEqualStrings("-", linkSpeed(&buf, null));
+    try testing.expectEqualStrings(none, linkSpeed(&buf, null));
     try testing.expectEqualStrings("100 Mbps", linkSpeed(&buf, 100));
     try testing.expectEqualStrings("1 Gbps", linkSpeed(&buf, 1000));
     try testing.expectEqualStrings("2.5 Gbps", linkSpeed(&buf, 2500));

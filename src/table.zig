@@ -9,6 +9,7 @@
 const std = @import("std");
 const c = @import("c");
 const toolkit = @import("toolkit");
+const format = @import("format.zig");
 const ui = toolkit.ui;
 const Ui = ui.Context;
 const Id = ui.Id;
@@ -223,7 +224,7 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
                 };
                 const t = ui.fit(f, s, col.width - 8 - indent, &fitted);
                 const tx = if (col.right) cx_ + col.width - 5 - ui.textWidth(f, t) else cx_ + 4 + indent;
-                cv.clipped(cx_, 0, cx_ + col.width - 1, row.rect.h).text(f, .{ .x = tx, .y = ty }, cx.theme.palette.black, t);
+                cv.clipped(cx_, 0, cx_ + col.width - 1, row.rect.h).text(f, .{ .x = tx, .y = ty }, if (std.mem.eql(u8, t, format.none)) cx.theme.palette.dark_gray else cx.theme.palette.black, t);
                 cx_ += col.width;
             }
         }

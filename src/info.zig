@@ -465,14 +465,14 @@ pub const Info = struct {
         var heights: [rows.len]i32 = undefined;
         var total: i32 = 0;
         for (rows, 0..) |row, i| {
-            heights[i] = @max(line, u.wrapHeight(null, vw, row[1]));
+            heights[i] = @max(line, u.wrapHeight(null, vw, row[1]) + 2);
             total += heights[i];
         }
         // A long command line gets what the other rows leave, cut short,
         // rather than pushing them off the page.
         var shown = rows;
         if (total > area.h) {
-            const room = @max(line, area.h - (total - heights[2]));
+            const room = @max(line, area.h - (total - heights[2])) - 2;
             const cmd = rows[2][1];
             var lo: usize = 0;
             var hi: usize = cmd.len;
@@ -483,14 +483,17 @@ pub const Info = struct {
             }
             while (lo > 0 and lo < cmd.len and cmd[lo] & 0xc0 == 0x80) lo -= 1;
             shown[2][1] = std.fmt.allocPrint(a, "{s}…", .{cmd[0..lo]}) catch cmd;
-            heights[2] = @max(line, u.wrapHeight(null, vw, shown[2][1]));
+            heights[2] = @max(line, u.wrapHeight(null, vw, shown[2][1]) + 2);
         }
+        // Between the page's black and the grey of notes, to be read on
+        // the panel.
+        const label = ui.Color.mix(u.theme.palette.dark_gray, u.theme.palette.black, 2, 5);
         var y = area.y;
         for (shown, heights) |row, hgt| {
             // Rows that do not fit are left out rather than drawn over
             // the buttons.
             if (y + hgt > area.y + area.h) break;
-            u.label(.{ .x = area.x, .y = y, .w = lw, .h = line }, row[0], .{ .color = u.theme.palette.dark_gray });
+            u.label(.{ .x = area.x, .y = y, .w = lw, .h = line }, row[0], .{ .color = label });
             u.label(.{ .x = area.x + lw, .y = y, .w = vw, .h = hgt }, row[1], .{ .wrap = true });
             y += hgt;
         }

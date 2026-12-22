@@ -207,19 +207,22 @@ pub const Perf = struct {
             var peak: f32 = 0;
             for (&p.pressure) |*h| peak = @max(peak, h.peak(n));
             const top = format.shareScale(peak);
+            const scale = std.fmt.bufPrint(&buf, "{d} %", .{@as(u32, @intFromFloat(@round(top * 100)))}) catch "";
+            const keys = [_][]const u8{ "CPU", "Memory", "I/O" };
+            const pa = graph.plotArea(ph);
+            var key_w: i32 = ui.textWidth(small, scale) + 9;
+            for (keys) |name| key_w += ui.textWidth(small, name) + 8;
             graph.graph(cv, pal, ph, &.{
                 .{ .history = &p.pressure[0], .line = col.line, .fill = col.fill, .max = top },
                 .{ .history = &p.pressure[1], .line = pressure_colors[1], .max = top },
                 .{ .history = &p.pressure[2], .line = pressure_colors[2], .max = top },
-            }, .{});
+            }, .{ .clear = .{ .x = pa.x, .y = pa.y, .w = key_w, .h = m.small_height + 1 } });
             // The scale, then a key, in the plot's top left corner.
-            const pa = graph.plotArea(ph);
             const k = cv.clipped(pa.x, pa.y, pa.x + pa.w, pa.y + pa.h);
             var kx = pa.x + 3;
-            const scale = std.fmt.bufPrint(&buf, "{d} %", .{@as(u32, @intFromFloat(@round(top * 100)))}) catch "";
             k.text(small, .{ .x = kx, .y = pa.y + 1 }, pal.dark_gray, scale);
             kx += ui.textWidth(small, scale) + 10;
-            for ([_][]const u8{ "CPU", "Memory", "I/O" }, 0..) |name, i| {
+            for (keys, 0..) |name, i| {
                 k.text(small, .{ .x = kx, .y = pa.y + 1 }, if (i == 0) col.line else pressure_colors[i], name);
                 kx += ui.textWidth(small, name) + 8;
             }

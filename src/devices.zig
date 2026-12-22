@@ -96,8 +96,9 @@ pub fn stacked(r: Rect, n: usize, i: usize) Rect {
 pub fn graphFrame(u: *Ui, r: Rect, title: []const u8, series: []const graph.Series, scale: []const u8) void {
     if (!u.painting()) return;
     const inner = perf.frame(u, r, title);
-    graph.graph(u.canvas(), &u.theme.palette, inner, series, .{});
     const p = graph.plotArea(inner);
+    const clear: Rect = .{ .x = p.x, .y = p.y, .w = ui.textWidth(u.theme.small, scale) + 7, .h = u.theme.metrics.small_height + 1 };
+    graph.graph(u.canvas(), &u.theme.palette, inner, series, .{ .clear = clear });
     u.canvas().clipped(p.x, p.y, p.x + p.w, p.y + p.h).text(u.theme.small, .{ .x = p.x + 3, .y = p.y + 1 }, u.theme.palette.dark_gray, scale);
 }
 

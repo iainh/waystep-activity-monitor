@@ -97,6 +97,8 @@ pub const Options = struct {
     step: i32 = 3,
     /// Logical pixels between grid lines.
     grid: i32 = 12,
+    /// Left clear of the grid, under text the caller writes there.
+    clear: Rect = .{ .w = 0, .h = 0 },
 };
 
 /// Where a graph in `r` plots: inside the well's outline and shadow.
@@ -136,6 +138,8 @@ pub fn graph(cv: Canvas, pal: *const Palette, r: Rect, series: []const Series, o
         const fx: f32 = @floatFromInt(x);
         k.rect(fx, y0, fx + 1, y1, flat(col.grid));
     }
+
+    k.fill(o.clear, pal.white);
 
     for (series) |s| plot(k, p, s, o.step);
 }

@@ -166,11 +166,15 @@ pub const Perf = struct {
             const n: i32 = @intCast(p.per_cpu.len);
             const cols = gridColumns(n, hist_in.w, hist_in.h);
             const rows = @divTrunc(n + cols - 1, cols);
-            const cw = @divTrunc(hist_in.w - (cols - 1) * 4, cols);
-            const ch = @divTrunc(hist_in.h - (rows - 1) * 4, rows);
             for (p.per_cpu, p.per_kernel, 0..) |*b, *k, i| {
                 const ii: i32 = @intCast(i);
-                const r: Rect = .{ .x = hist_in.x + @mod(ii, cols) * (cw + 4), .y = hist_in.y + @divTrunc(ii, cols) * (ch + 4), .w = cw, .h = ch };
+                // Each ends 4 before the next starts, the last at the
+                // frame's edge whatever the division leaves.
+                const x0 = @divTrunc(@mod(ii, cols) * (hist_in.w + 4), cols);
+                const x1 = @divTrunc((@mod(ii, cols) + 1) * (hist_in.w + 4), cols);
+                const y0 = @divTrunc(@divTrunc(ii, cols) * (hist_in.h + 4), rows);
+                const y1 = @divTrunc((@divTrunc(ii, cols) + 1) * (hist_in.h + 4), rows);
+                const r: Rect = .{ .x = hist_in.x + x0, .y = hist_in.y + y0, .w = x1 - x0 - 4, .h = y1 - y0 - 4 };
                 cpuGraph(cv, pal, col, r, b, k, p.show_kernel);
             }
         } else cpuGraph(cv, pal, col, hist_in, &p.cpu, &p.kernel, p.show_kernel);
@@ -261,11 +265,12 @@ fn cpuGraph(cv: ui.Canvas, pal: *const ui.Palette, col: graph.Colors, r: Rect, b
 }
 
 /// How many columns `n` graphs take in a `w` by `h` area, so each is
-/// about as wide as it is tall.
+/// about as wide as it is tall, but no more than fill the rows that makes.
 pub fn gridColumns(n: i32, w: i32, h: i32) i32 {
     const ratio = @as(f32, @floatFromInt(@max(1, w))) / @as(f32, @floatFromInt(@max(1, h)));
     const cols: i32 = @intFromFloat(@ceil(@sqrt(@as(f32, @floatFromInt(n)) * ratio)));
-    return std.math.clamp(cols, 1, n);
+    const rows = @divTrunc(n + cols - 1, cols);
+    return std.math.clamp(@divTrunc(n + rows - 1, rows), 1, n);
 }
 
 /// A titled group frame at `r`; returns the area inside it.
@@ -294,6 +299,8 @@ test "processor graphs are laid out about square" {
     // 14 processors in a 360 by 120 area: 7 across, 2 down.
     try std.testing.expectEqual(@as(i32, 7), gridColumns(14, 360, 120));
     try std.testing.expectEqual(@as(i32, 2), gridColumns(4, 200, 200));
+    // 9 across would leave 5 in the second row; 7 fill both.
+    try std.testing.expectEqual(@as(i32, 7), gridColumns(14, 470, 91));
     try std.testing.expectEqual(@as(i32, 1), gridColumns(1, 10, 500));
     try std.testing.expectEqual(@as(i32, 3), gridColumns(3, 1000, 10));
 }

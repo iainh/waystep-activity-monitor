@@ -25,7 +25,7 @@ pub const Power = struct {
     rows: std.ArrayList(usize) = .empty,
     columns: [9]table.Column = .{
         .{ .title = "Name", .width = 132, .fill = true },
-        .{ .title = "Type", .width = 70 },
+        .{ .title = "Type", .width = 78 },
         .{ .title = "State", .width = 80 },
         .{ .title = "Power", .width = 56, .right = true },
         .{ .title = "Charge", .width = 56, .right = true },
@@ -38,6 +38,13 @@ pub const Power = struct {
     state: table.State = .{ .sort = @intFromEnum(Column.kind) },
     selected: ?sys.ShortText = null,
     s: ?*const sys.Sampler = null,
+
+    /// How wide the tab must be to show every column of its table.
+    pub fn width(pw: *const Power) i32 {
+        var w: i32 = 4;
+        for (pw.columns) |col| w += col.width;
+        return w;
+    }
 
     pub fn record(pw: *Power, s: *const sys.Sampler) void {
         pw.s = s;

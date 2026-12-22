@@ -860,7 +860,9 @@ fn run(init: std.process.Init, start: ?Tab) !void {
     app.apps.icons = &app.icons;
 
     const min = app.minSize();
-    const size: [2]i32 = .{ @max(min[0], @as(i32, @intFromFloat(600 * k))), @max(min[1], @as(i32, @intFromFloat(660 * k))) };
+    // Wide enough at first for the Power tab's table, the widest.
+    const inner = tabs.content(&app.ui, .{ .w = 1000, .h = 1000 }, page_tabs);
+    const size: [2]i32 = .{ @max(min[0], app.power.width() + 1000 - inner.w), @max(min[1], @as(i32, @intFromFloat(660 * k))) };
     app.disp = try client.Display.connect();
     app.win = try app.disp.window(.{ .ctx = app, .paint = App.paint, .overlay = App.overlay, .ui = &app.ui, .input = App.input, .close = App.onClose }, "Activity Monitor", "waystep-activity-monitor", size[0], size[1]);
     app.win.setMinSize(min[0], min[1]);

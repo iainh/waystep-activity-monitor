@@ -136,6 +136,9 @@ pub const Procs = struct {
     my_uid: u32 = std.math.maxInt(u32),
     /// Each row's depth in the tree; all 0 in a list.
     depths: std.ArrayList(u16) = .empty,
+    /// For each row, a bit for each depth up to its own at which another
+    /// row follows under the same parent.
+    more: std.ArrayList(u64) = .empty,
     /// Scratch for the tree, kept to keep its capacity.
     by_pid: std.AutoHashMapUnmanaged(i32, u32) = .empty,
     links: std.ArrayList(Links) = .empty,
@@ -200,6 +203,7 @@ pub const Procs = struct {
         };
         @memset(p.depths.items, 0);
         if (p.tree) p.treeOrder() catch {};
+        p.followed();
         p.state.list.selected = null;
         if (p.selected) |sel| for (p.rows.items, 0..) |r, i| if (r.pid == sel.pid and r.start == sel.start) {
             p.state.list.selected = i;
@@ -262,6 +266,25 @@ pub const Procs = struct {
             }
         }
         @memcpy(p.rows.items, p.ordered.items);
+    }
+
+    /// Works out `more` from the depths, from the last row up.
+    fn followed(p: *Procs) void {
+        p.more.resize(gpa, p.depths.items.len) catch return p.more.clearRetainingCapacity();
+        var open: u64 = 0;
+        var i = p.depths.items.len;
+        while (i > 0) {
+            i -= 1;
+            const d: u6 = @intCast(@min(p.depths.items[i], 63));
+            const bit = @as(u64, 1) << d;
+            open &= bit | (bit - 1);
+            p.more.items[i] = open;
+            open |= bit;
+        }
+    }
+
+    pub fn siblings(p: *const Procs, row: usize) u64 {
+        return if (row < p.more.items.len) p.more.items[row] else 0;
     }
 
     /// Selects `proc` and scrolls to it, showing every user's processes
@@ -530,6 +553,7 @@ test "a tree puts children under their parents in the sort order, and keeps ever
     defer {
         p.rows.deinit(gpa);
         p.depths.deinit(gpa);
+        p.more.deinit(gpa);
         p.by_pid.deinit(gpa);
         p.links.deinit(gpa);
         p.stack.deinit(gpa);
@@ -568,6 +592,8 @@ test "a tree puts children under their parents in the sort order, and keeps ever
     }
     try std.testing.expectEqualSlices(i32, &.{ 1, 10, 20, 31, 30, 2, 77, 0, 50, 51 }, &pids);
     try std.testing.expectEqualSlices(u16, &.{ 0, 1, 1, 2, 2, 0, 0, 0, 0, 1 }, &depths);
+    // The daemon has zsh after it, less has vim, and zsh is init's last.
+    try std.testing.expectEqualSlices(u64, &.{ 1, 3, 1, 5, 1 }, p.more.items[0..5]);
 
     // The tree of zsh is it and both its children, it first.
     var out: std.ArrayList(sys.Proc) = .empty;
@@ -588,6 +614,7 @@ test "chosen columns keep their widths and the sort, which falls back to the nam
     defer {
         p.rows.deinit(gpa);
         p.depths.deinit(gpa);
+        p.more.deinit(gpa);
     }
     const mk = struct {
         fn f(pid: i32, nm: []const u8, threads: u32, mem: u64) sys.Proc {
@@ -659,6 +686,7 @@ test "My processes keeps only the monitor's user's processes, and turning it off
     defer {
         p.rows.deinit(gpa);
         p.depths.deinit(gpa);
+        p.more.deinit(gpa);
     }
     p.state.sort = @intFromEnum(Column.pid);
     p.refresh(&s);

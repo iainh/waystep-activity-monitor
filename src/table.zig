@@ -62,7 +62,8 @@ const min_width = 24;
 /// A table `name` in `r` of `count` rows. `cells.text(row, column, buf)`
 /// gives each cell's text, written in `buf` or not. When `cells` has
 /// `depth(row)`, the first column is a tree: each row indented by its
-/// depth, with a guide from its parent.
+/// depth, with guides from its parent and past it to later siblings,
+/// at the depths whose bits `siblings(row)` sets.
 pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: *State, count: usize, cells: anytype) Result {
     var res: Result = .{};
     // The header, rows and sideways scroller make one box, its outer
@@ -198,11 +199,19 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
                     const d: i32 = @intCast(rows.cells.depth(row.index));
                     indent = d * indent_step;
                     if (d > 0) {
-                        // An elbow from the parent's column to the name.
+                        // An elbow from the parent's column to the name,
+                        // going on down to the next sibling, and a line
+                        // for each parent above with more to come.
                         const gx = cx_ + indent - indent_step + 8;
                         const mid = @divTrunc(row.rect.h, 2);
                         const guide = cx.theme.palette.shade;
-                        cv.fill(.{ .x = gx, .y = 0, .w = 1, .h = mid + 1 }, guide);
+                        const more = rows.cells.siblings(row.index);
+                        var up: i32 = 1;
+                        while (up < d) : (up += 1) {
+                            if (up < 64 and more >> @intCast(up) & 1 != 0) cv.fill(.{ .x = cx_ + (up - 1) * indent_step + 8, .y = 0, .w = 1, .h = row.rect.h }, guide);
+                        }
+                        const on = d < 64 and more >> @intCast(d) & 1 != 0;
+                        cv.fill(.{ .x = gx, .y = 0, .w = 1, .h = if (on) row.rect.h else mid + 1 }, guide);
                         cv.fill(.{ .x = gx, .y = mid, .w = indent_step - 6, .h = 1 }, guide);
                     }
                 }

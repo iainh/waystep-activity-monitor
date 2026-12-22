@@ -87,7 +87,8 @@ pub const Perf = struct {
     fn meterWidth(u: *const Ui) i32 {
         // Wide enough for its value, and for the groups' bold titles.
         const titles = @max(ui.textWidth(u.theme.fonts.bold, "CPU Usage"), ui.textWidth(u.theme.fonts.bold, "MEM Usage"));
-        return @max(84, u.textWidth(null, "99999 MB") + 28, titles + 20);
+        const load = u.textWidth(null, "15 min") + 8 + u.textWidth(null, "99.99") + 16;
+        return @max(84, u.textWidth(null, "99999 MB") + 28, titles + 20, load);
     }
 
     fn parts(u: *const Ui, area: Rect) Parts {
@@ -124,7 +125,7 @@ pub const Perf = struct {
     /// The smallest page the tab can be laid out in.
     pub fn minSize(u: *const Ui) [2]i32 {
         const m = u.theme.metrics;
-        const row_min = @max(m.frame_top + 48 + 8, m.frame_top + 3 * m.small_height + 12);
+        const row_min = m.frame_top + 3 * m.line_height + 8;
         const h = 3 * row_min + 2 * gap + m.field_height + gap + 2 * groupHeight(u) + gap + gap;
         const group_w = u.labelsWidth(&.{ "System Cache", "Processes", "Nonpaged" }) + u.textWidth(null, "999,999,999") + 28;
         const opts_w = u.checkWidth(kernel_label) + u.checkWidth(per_cpu_label) + u.labelWidth(null, speed_label) + u.popUpWidth(&speeds, 90) + 3 * gap;
@@ -189,13 +190,13 @@ pub const Perf = struct {
         // Load and pressure.
         const load_in = frame(u, at.load, "Load");
         const small = u.theme.small;
-        const sh = u.theme.metrics.small_height;
-        const load_top = load_in.y + @divTrunc(load_in.h - 3 * sh, 2);
+        const lh = m.line_height;
+        const load_top = load_in.y + @divTrunc(load_in.h - 3 * lh, 2);
         for ([_][]const u8{ "1 min", "5 min", "15 min" }, s.load, 0..) |name, v, i| {
-            const y = load_top + @as(i32, @intCast(i)) * sh;
-            u.text(small, load_in.x, y, pal.black, name);
+            const y = load_top + @as(i32, @intCast(i)) * lh;
+            u.text(f, load_in.x, y, pal.black, name);
             const t = std.fmt.bufPrint(&buf, "{d:.2}", .{v}) catch "";
-            u.text(small, load_in.x + load_in.w - ui.textWidth(small, t), y, pal.black, t);
+            u.text(f, load_in.x + load_in.w - ui.textWidth(f, t), y, pal.black, t);
         }
         const ph = frame(u, at.pressure, "Pressure Stall History");
         if (s.pressure == null) {
@@ -246,7 +247,6 @@ pub const Perf = struct {
             .{ "Paged", mem.kernelPaged() },
             .{ "Nonpaged", mem.kernelNonpaged() },
         });
-        _ = m;
         return speed_changed;
     }
 };

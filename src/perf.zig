@@ -96,8 +96,7 @@ pub const Perf = struct {
         const gh = groupHeight(u);
         const groups_h = 2 * gh + gap;
         const opt_h = m.field_height;
-        const rows = area.h - groups_h - opt_h - 3 * gap;
-        const row_h = @divTrunc(rows - 2 * gap, 3);
+        const row_h = @divTrunc(area.h - groups_h - opt_h - 4 * gap, 3);
         const mw = meterWidth(u);
         var out: Parts = undefined;
         out.cpu_meter = .{ .x = area.x, .y = area.y, .w = mw, .h = row_h };
@@ -106,8 +105,9 @@ pub const Perf = struct {
         out.mem_graph = .{ .x = out.cpu_graph.x, .y = out.mem_meter.y, .w = out.cpu_graph.w, .h = row_h };
         out.load = .{ .x = area.x, .y = out.mem_meter.y + row_h + gap, .w = mw, .h = row_h };
         out.pressure = .{ .x = out.cpu_graph.x, .y = out.load.y, .w = out.cpu_graph.w, .h = row_h };
-        out.options = .{ .x = area.x, .y = out.load.y + row_h + gap, .w = area.w, .h = opt_h };
-        const gy = out.options.y + opt_h + gap;
+        // Up from the bottom, so the last group ends at the page's margin.
+        const gy = area.y + area.h - groups_h;
+        out.options = .{ .x = area.x, .y = gy - gap - opt_h, .w = area.w, .h = opt_h };
         const gw = @divTrunc(area.w - gap, 2);
         out.groups = .{
             .{ .x = area.x, .y = gy, .w = gw, .h = gh },
@@ -126,7 +126,7 @@ pub const Perf = struct {
     pub fn minSize(u: *const Ui) [2]i32 {
         const m = u.theme.metrics;
         const row_min = m.frame_top + 3 * m.line_height + 8;
-        const h = 3 * row_min + 2 * gap + m.field_height + gap + 2 * groupHeight(u) + gap + gap;
+        const h = 3 * row_min + 2 * gap + m.field_height + gap + 2 * groupHeight(u) + gap;
         const group_w = u.labelsWidth(&.{ "System Cache", "Processes", "Nonpaged" }) + u.textWidth(null, "999,999,999") + 28;
         const opts_w = u.checkWidth(kernel_label) + u.checkWidth(per_cpu_label) + u.labelWidth(null, speed_label) + u.popUpWidth(&speeds, 90) + 3 * gap;
         return .{ @max(2 * group_w + gap, opts_w), h };

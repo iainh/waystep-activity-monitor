@@ -85,7 +85,7 @@ pub const column_count = @typeInfo(Column).@"enum".field_names.len;
 
 /// Every column the tab can show, in the order shown; Image Name always.
 const all_columns = [column_count]table.Column{
-    .{ .title = "Image Name", .width = 140 },
+    .{ .title = "Image Name", .width = 140, .fill = true },
     .{ .title = "User Name", .width = 80 },
     .{ .title = "PID", .width = 60, .right = true },
     .{ .title = "CPU", .width = 56, .right = true },

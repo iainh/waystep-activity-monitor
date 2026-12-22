@@ -24,7 +24,7 @@ pub const Power = struct {
     /// The sources shown, as indexes into the sampler's, sorted.
     rows: std.ArrayList(usize) = .empty,
     columns: [9]table.Column = .{
-        .{ .title = "Name", .width = 132 },
+        .{ .title = "Name", .width = 132, .fill = true },
         .{ .title = "Type", .width = 70 },
         .{ .title = "State", .width = 80 },
         .{ .title = "Power", .width = 56, .right = true },

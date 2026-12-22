@@ -25,7 +25,7 @@ pub const Disks = struct {
     rows: std.ArrayList(usize) = .empty,
     columns: [6]table.Column = .{
         .{ .title = "Disk", .width = 76 },
-        .{ .title = "Model", .width = 132 },
+        .{ .title = "Model", .width = 132, .fill = true },
         .{ .title = "Active Time", .width = 80, .right = true },
         .{ .title = "Read", .width = 76, .right = true },
         .{ .title = "Write", .width = 76, .right = true },

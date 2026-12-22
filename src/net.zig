@@ -31,7 +31,7 @@ pub const Net = struct {
         .{ .title = "Link Speed", .width = 78, .right = true },
         .{ .title = "Received", .width = 82, .right = true },
         .{ .title = "Sent", .width = 82, .right = true },
-        .{ .title = "State", .width = 70 },
+        .{ .title = "State", .width = 70, .fill = true },
     },
     state: table.State = .{},
     selected: ?sys.ShortText = null,

@@ -19,6 +19,8 @@ pub const Column = struct {
     width: i32,
     /// Numbers line up on the right.
     right: bool = false,
+    /// It takes what width the others leave, until one is resized.
+    fill: bool = false,
 };
 
 pub const State = struct {
@@ -30,6 +32,8 @@ pub const State = struct {
     /// began.
     resizing: ?usize = null,
     start_width: i32 = 0,
+    /// A column was resized: the widths stay as they are.
+    sized: bool = false,
     /// How far the columns are scrolled left, in pixels.
     left: i32 = 0,
     /// Where the sideways scroller's knob was pressed, from its start.
@@ -82,6 +86,16 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
         sw = if (count > visible) ui.scroller_width - 1 else 0;
     }
     const shown_w = lr.w - 4 - sw;
+    // The width to spare goes to the column that fills, and stays its
+    // own once a column is resized, so none jumps under the pointer.
+    const spare = if (st.sized) 0 else @max(0, shown_w - total);
+    for (columns) |*col| if (col.fill) {
+        col.width += spare;
+        total += spare;
+    };
+    defer if (!st.sized) for (columns) |*col| if (col.fill) {
+        col.width -= spare;
+    };
     st.left = std.math.clamp(st.left, 0, @max(0, total - shown_w));
     if (sideways) scrollSideways(u, name, .{ .x = r.x, .y = lr.y + lr.h - 1, .w = r.w, .h = ui.scroller_width }, st, shown_w, total);
     const left0 = lr.x + 2 + sw;
@@ -103,12 +117,16 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
     var x = left;
     for (columns, 0..) |*col, i| {
         const cell: Rect = .{ .x = x, .y = r.y, .w = col.width, .h = hh };
-        // The title's face, the first reaching the table's edge.
-        const face: Rect = if (i == 0) .{ .x = x - lead, .y = r.y, .w = col.width + lead, .h = hh } else cell;
+        // The title's face, the first reaching the table's edge, and the
+        // last too when only the rows' frame is left beside it.
+        const rest = r.x + r.w - x - col.width;
+        const tail = if (i == columns.len - 1 and rest <= 2) @max(0, rest - 1) else 0;
+        const face: Rect = if (i == 0) .{ .x = x - lead, .y = r.y, .w = col.width + lead + tail, .h = hh } else .{ .x = x, .y = r.y, .w = col.width + tail, .h = hh };
         const edge: Rect = .{ .x = x + col.width - edge_grab, .y = r.y, .w = 2 * edge_grab, .h = hh };
         if (u.pressIn(Id.of(name ++ ".edge", i), clip(edge, titles)) != null) {
             st.resizing = i;
             st.start_width = col.width;
+            st.sized = true;
         }
         if (st.resizing == i and u.dragging(Id.of(name ++ ".edge", i))) {
             col.width = @max(min_width, st.start_width + u.pointer.x - u.press.x);
@@ -150,7 +168,7 @@ pub fn table(u: *Ui, comptime name: []const u8, r: Rect, columns: []Column, st: 
         }
         x += col.width;
     }
-    if (u.painting() and x < r.x + r.w) {
+    if (u.painting() and x + 2 < r.x + r.w) {
         const cv = u.canvas();
         ui.look.face(cv, pal, .{ .x = x, .y = r.y, .w = r.x + r.w - x, .h = hh }, .normal, .vertical);
     }

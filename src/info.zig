@@ -133,24 +133,24 @@ pub const Info = struct {
     file_cols: [3]table.Column = .{
         .{ .title = "FD", .width = 44, .right = true },
         .{ .title = "Type", .width = 100 },
-        .{ .title = "Name", .width = 300 },
+        .{ .title = "Name", .width = 200, .fill = true },
     },
     file_state: table.State = .{},
     lib_cols: [2]table.Column = .{
         .{ .title = "Name", .width = 180 },
-        .{ .title = "Folder", .width = 260 },
+        .{ .title = "Folder", .width = 200, .fill = true },
     },
     lib_state: table.State = .{},
     env_cols: [2]table.Column = .{
         .{ .title = "Name", .width = 160 },
-        .{ .title = "Value", .width = 280 },
+        .{ .title = "Value", .width = 200, .fill = true },
     },
     env_state: table.State = .{},
     limit_cols: [4]table.Column = .{
         .{ .title = "Limit", .width = 170 },
         .{ .title = "Soft Limit", .width = 100, .right = true },
         .{ .title = "Hard Limit", .width = 100, .right = true },
-        .{ .title = "Units", .width = 80 },
+        .{ .title = "Units", .width = 80, .fill = true },
     },
     limit_state: table.State = .{},
     scaled: bool = false,
@@ -381,22 +381,18 @@ pub const Info = struct {
         switch (info.page) {
             0 => info.general(u, area),
             1 => if (info.files_denied) note(u, area, info.missing()) else {
-                info.file_cols[2].width = @max(80, area.w - 4 - ui.scroller_width - info.file_cols[0].width - info.file_cols[1].width);
                 const res = table.table(u, "info-files", area, &info.file_cols, &info.file_state, info.files.items.len, Files{ .info = info });
                 if (res.sorted) info.sortFiles();
             },
             3 => if (info.env_denied) note(u, area, info.missing()) else if (info.env.items.len == 0) note(u, area, "It has no environment variables.") else {
-                info.env_cols[1].width = @max(80, area.w - 4 - ui.scroller_width - info.env_cols[0].width);
                 const res = table.table(u, "info-env", area, &info.env_cols, &info.env_state, info.env.items.len, Rows(2){ .rows = info.env.items });
                 if (res.sorted) sortRows(2, info.env.items, info.env_state);
             },
             4 => if (info.limits_denied) note(u, area, info.missing()) else {
-                info.limit_cols[3].width = @max(u.textWidth(null, "Units") + 21, area.w - 4 - ui.scroller_width - info.limit_cols[0].width - info.limit_cols[1].width - info.limit_cols[2].width);
                 const res = table.table(u, "info-limits", area, &info.limit_cols, &info.limit_state, info.limits.items.len, Rows(4){ .rows = info.limits.items });
                 if (res.sorted) sortRows(4, info.limits.items, info.limit_state);
             },
             else => if (info.libs_denied) note(u, area, info.missing()) else if (info.libs.items.len == 0) note(u, area, if (info.kernelThread()) "Nothing is mapped into a kernel thread." else gone) else {
-                info.lib_cols[1].width = @max(80, area.w - 4 - ui.scroller_width - info.lib_cols[0].width);
                 const res = table.table(u, "info-libs", area, &info.lib_cols, &info.lib_state, info.libs.items.len, Libs{ .info = info });
                 if (res.sorted) info.sortLibs();
             },

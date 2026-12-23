@@ -411,7 +411,7 @@ pub const Info = struct {
         var result: Result = .none;
         const right = r.x + w - 16;
         if (u.button(Id.of("info-refresh", 0), .{ .x = right - 2 * bw - 8, .y = by, .w = bw, .h = bh }, "Refresh", .{ .enabled = !info.ended })) result = .refresh;
-        if (u.button(Id.of("info-close", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "Close", .{})) result = .close;
+        if (u.button(Id.of("info-close", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "Close", .{ .default = true })) result = .close;
         if (u.event == .key) switch (u.event.key.key) {
             .escape, .enter => result = .close,
             .tab => if (u.event.key.mods.ctrl) {

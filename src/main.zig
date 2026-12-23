@@ -379,13 +379,8 @@ pub const App = struct {
     /// A dialog's frame at `r`.
     fn dialogFrame(app: *App, r: Rect) void {
         const u = &app.ui;
-        // What lies under the dialog cannot be resized.
-        u.cursor = .default;
-        if (!u.painting()) return;
-        if (app.paint_to != null) app.dialog_rect = r;
-        u.fill(r, u.theme.palette.gray);
-        u.canvas().outline(r, u.theme.palette.black);
-        u.relief(r.inset(1), .raised);
+        if (u.painting() and app.paint_to != null) app.dialog_rect = r;
+        u.dialogBox(r);
     }
 
     fn dialogPass(app: *App) !void {
@@ -411,7 +406,6 @@ pub const App = struct {
         }
         const m = u.theme.metrics;
         const bh = m.button_height;
-        const bw = u.buttonWidth("Cancel", 84);
         // 400 wide at the 20-pixel row the dialogs were drawn for.
         const w: i32 = @min(app.win.width - 24, @divTrunc(400 * m.row_height, 20));
         const inner_w = w - 32;
@@ -459,16 +453,12 @@ pub const App = struct {
         };
         const h = 16 + m.line_height + 8 + text_h + 12 + field_h + bh + 16;
         const r: Rect = .{ .x = @divTrunc(app.win.width - w, 2), .y = @divTrunc(app.win.height - h, 2), .w = w, .h = h };
-        app.dialogFrame(r);
-        var y = r.y + 16;
-        u.text(u.theme.fonts.bold, r.x + 16, y, u.theme.palette.black, title);
-        y += m.line_height + 8;
+        if (u.painting() and app.paint_to != null) app.dialog_rect = r;
+        var y = u.dialogFrame(r, title) + 8;
         u.label(.{ .x = r.x + 12, .y = y, .w = inner_w + 8, .h = text_h }, text, .{ .wrap = true });
         y += text_h + 12;
-        const by = r.y + r.h - 16 - bh;
         const right = r.x + r.w - 16;
         var ok = false;
-        var cancel = false;
         switch (app.dialog) {
             .new_task => {
                 const lw = u.labelWidth(null, "Open:");
@@ -476,38 +466,26 @@ pub const App = struct {
                 if (u.focus == null) u.focus = Id.of("command", 0);
                 const res = try u.textField(Id.of("command", 0), &app.command, .{ .x = r.x + 16 + lw, .y = y, .w = right - r.x - 16 - lw, .h = m.field_height }, .{});
                 if (res == .submitted) ok = true;
-                if (u.button(Id.of("dlg-ok", 0), .{ .x = right - 2 * bw - 8, .y = by, .w = bw, .h = bh }, "OK", .{ .enabled = app.command.text.items.len > 0 })) ok = true;
-                if (u.button(Id.of("dlg-cancel", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "Cancel", .{})) cancel = true;
             },
-            .confirm_end => {
-                if (u.button(Id.of("dlg-yes", 0), .{ .x = right - 2 * bw - 8, .y = by, .w = bw, .h = bh }, "Yes", .{})) ok = true;
-                if (u.button(Id.of("dlg-no", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "No", .{})) cancel = true;
-            },
-            .message => {
-                if (u.button(Id.of("dlg-ok", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "OK", .{})) cancel = true;
-            },
+            .confirm_end, .message => {},
             .columns => |*shown| {
                 for (app.procs.columns[1..], shown[1..], 0..) |col, *on, i| {
                     const cx = r.x + 16 + @as(i32, @intCast(i / check_rows)) * check_w;
                     const cy = y + @as(i32, @intCast(i % check_rows)) * check_h;
                     _ = u.checkBox(Id.of("dlg-column", i), .{ .x = cx, .y = cy, .w = u.checkWidth(col.title), .h = check_h }, col.title, on);
                 }
-                if (u.button(Id.of("dlg-ok", 0), .{ .x = right - 2 * bw - 8, .y = by, .w = bw, .h = bh }, "OK", .{})) ok = true;
-                if (u.button(Id.of("dlg-cancel", 0), .{ .x = right - bw, .y = by, .w = bw, .h = bh }, "Cancel", .{})) cancel = true;
             },
             .none, .info => unreachable,
         }
-        if (u.event == .key) switch (u.event.key.key) {
-            .escape => cancel = true,
-            .enter => if (app.dialog != .new_task) {
-                ok = app.dialog == .confirm_end or app.dialog == .columns;
-                cancel = !ok;
-            },
-            else => {},
+        const answer = switch (app.dialog) {
+            .confirm_end => u.dialogButtons(Id.of("dialog", 0), r, "Yes", "No", .{}),
+            .message => u.dialogButtons(Id.of("dialog", 0), r, "OK", null, .{}),
+            else => u.dialogButtons(Id.of("dialog", 0), r, "OK", "Cancel", .{ .ok_enabled = app.dialog != .new_task or app.command.text.items.len > 0 }),
         };
+        if (answer == .ok) ok = true;
         // Nothing under the dialog sees its input.
         u.event = .none;
-        if (cancel) {
+        if (answer == .cancel or (ok and app.dialog == .message)) {
             app.dialog = .none;
             u.focus = null;
             u.changed = true;

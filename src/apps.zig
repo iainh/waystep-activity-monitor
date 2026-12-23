@@ -141,7 +141,7 @@ pub const Apps = struct {
         if (res.context) if (sel) |s| a.openMenu(u, s, area.x + area.w + area.x) catch {};
         if (!available and u.painting()) {
             const hh = table.headerHeight(u);
-            u.label(.{ .x = list.x + 8, .y = list.y + hh + 6, .w = list.w - 16, .h = u.wrapHeight(null, list.w - 16, unavailable) }, unavailable, .{ .wrap = true, .color = u.theme.palette.dark_gray });
+            u.label(.{ .x = list.x + 8, .y = list.y + hh + 6, .w = list.w - 16, .h = u.wrapHeight(null, list.w - 16, unavailable) }, unavailable, .{ .wrap = true, .color = u.theme.palette.secondary });
         }
         var action: Action = .none;
         if (res.list.double_clicked) if (sel) |s| {

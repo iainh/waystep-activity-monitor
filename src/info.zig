@@ -487,7 +487,7 @@ pub const Info = struct {
         }
         // Between the page's black and the grey of notes, to be read on
         // the panel.
-        const label = ui.Color.mix(u.theme.palette.dark_gray, u.theme.palette.black, 2, 5);
+        const label = u.theme.palette.secondary;
         var y = area.y;
         for (shown, heights) |row, hgt| {
             // Rows that do not fit are left out rather than drawn over
@@ -502,7 +502,7 @@ pub const Info = struct {
 
 fn note(u: *Ui, area: Rect, s: []const u8) void {
     if (!u.painting()) return;
-    u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = u.wrapHeight(null, area.w, s) }, s, .{ .wrap = true, .color = u.theme.palette.dark_gray });
+    u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = u.wrapHeight(null, area.w, s) }, s, .{ .wrap = true, .color = u.theme.palette.secondary });
 }
 
 /// Rows of text in `st`'s order, ties in the order of the other columns.

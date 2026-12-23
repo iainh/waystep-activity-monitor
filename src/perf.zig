@@ -201,7 +201,7 @@ pub const Perf = struct {
         const ph = frame(u, at.pressure, "Pressure Stall History");
         if (s.pressure == null) {
             graph.graph(cv, pal, ph, &.{}, .{});
-            u.label(ph, "This kernel does not report pressure stalls (CONFIG_PSI).", .{ .alignment = .center, .color = pal.dark_gray });
+            u.label(ph, "This kernel does not report pressure stalls (CONFIG_PSI).", .{ .alignment = .center, .color = pal.secondary });
         } else {
             const n = graph.visible(ph, .{}, p.pressure[0].len);
             var peak: f32 = 0;
@@ -220,7 +220,7 @@ pub const Perf = struct {
             // The scale, then a key, in the plot's top left corner.
             const k = cv.clipped(pa.x, pa.y, pa.x + pa.w, pa.y + pa.h);
             var kx = pa.x + 3;
-            k.text(small, .{ .x = kx, .y = pa.y + 1 }, pal.dark_gray, scale);
+            k.text(small, .{ .x = kx, .y = pa.y + 1 }, pal.secondary, scale);
             kx += ui.textWidth(small, scale) + 10;
             for (keys, 0..) |name, i| {
                 k.text(small, .{ .x = kx, .y = pa.y + 1 }, if (i == 0) col.line else pressure_colors[i], name);

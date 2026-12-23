@@ -110,7 +110,7 @@ pub const Disks = struct {
         devices.legend(u, parts.legend, &.{.{ col.line, "Active time" }});
         if (!u.painting()) return;
         if (d.rows.items.len == 0) {
-            u.label(parts.graphs, "There are no disks.", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
+            u.label(parts.graphs, "There are no disks.", .{ .alignment = .center, .color = u.theme.palette.secondary });
             return;
         }
         const shown = devices.graphed(d.state.list.selected, d.rows.items.len, 3);

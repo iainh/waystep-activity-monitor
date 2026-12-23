@@ -156,7 +156,7 @@ pub const Power = struct {
         devices.legend(u, parts.legend, &.{.{ col.line, "Power" }});
         if (!u.painting()) return;
         if (pw.rows.items.len == 0) {
-            u.label(parts.graphs, "There are no batteries, power adapters or power sensors.", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
+            u.label(parts.graphs, "There are no batteries, power adapters or power sensors.", .{ .alignment = .center, .color = u.theme.palette.secondary });
             return;
         }
         var graphed: [3]usize = undefined;

@@ -115,7 +115,7 @@ pub const Net = struct {
         devices.legend(u, parts.legend, &.{ .{ u.theme.palette.focus, "Received" }, .{ sent_color, "Sent" } });
         if (!u.painting()) return;
         if (n.rows.items.len == 0) {
-            u.label(parts.graphs, "There are no network adapters.", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
+            u.label(parts.graphs, "There are no network adapters.", .{ .alignment = .center, .color = u.theme.palette.secondary });
             return;
         }
         const col = graph.Colors.of(&u.theme.palette);

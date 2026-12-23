@@ -99,7 +99,7 @@ pub fn graphFrame(u: *Ui, r: Rect, title: []const u8, series: []const graph.Seri
     const p = graph.plotArea(inner);
     const clear: Rect = .{ .x = p.x, .y = p.y, .w = ui.textWidth(u.theme.small, scale) + 7, .h = u.theme.metrics.small_height + 1 };
     graph.graph(u.canvas(), &u.theme.palette, inner, series, .{ .clear = clear });
-    u.canvas().clipped(p.x, p.y, p.x + p.w, p.y + p.h).text(u.theme.small, .{ .x = p.x + 3, .y = p.y + 1 }, u.theme.palette.dark_gray, scale);
+    u.canvas().clipped(p.x, p.y, p.x + p.w, p.y + p.h).text(u.theme.small, .{ .x = p.x + 3, .y = p.y + 1 }, u.theme.palette.secondary, scale);
 }
 
 /// Swatches of each colour with its name, as a graph's key.

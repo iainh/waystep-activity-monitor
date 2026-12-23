@@ -12,7 +12,7 @@ const Rect = ui.Rect;
 const sys = @import("sys.zig");
 const graph = @import("graph.zig");
 const format = @import("format.zig");
-const table = @import("table.zig");
+const table = ui.table;
 const devices = @import("devices.zig");
 
 const gpa = std.heap.c_allocator;

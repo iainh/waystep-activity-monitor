@@ -16,7 +16,7 @@ const Id = ui.Id;
 const Rect = ui.Rect;
 const sys = @import("sys.zig");
 const format = @import("format.zig");
-const table = @import("table.zig");
+const table = ui.table;
 const Icons = @import("icons.zig").Icons;
 const raster = toolkit.raster;
 

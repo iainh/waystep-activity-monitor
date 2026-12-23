@@ -3,7 +3,7 @@
 const std = @import("std");
 
 /// Shown for a figure that is not known; tables draw it in grey.
-pub const none = "–";
+pub const none = @import("toolkit").ui.table.none;
 
 /// `n` with a comma between each group of three digits: 48,578,592.
 pub fn thousands(buf: []u8, n: u64) []const u8 {

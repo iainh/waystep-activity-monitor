@@ -473,8 +473,11 @@ pub const Sampler = struct {
         var cmd: []const u8 = "";
         var path: [64]u8 = undefined;
         var buf: [512]u8 = undefined;
-        // `comm` lies in s.buf, which reading cmdline would overwrite.
-        var keep: [16]u8 = undefined;
+        // `comm` lies in s.buf, which reading cmdline would overwrite. It
+        // is kept whole as far as a name holds: a kernel thread's can be
+        // longer than 15 bytes, and the sampler takes a process whose name
+        // does not start with it for one that ran another program.
+        var keep: [@sizeOf(@FieldType(Proc, "name_buf"))]u8 = undefined;
         const kc = keep[0..@min(comm.len, keep.len)];
         @memcpy(kc, comm[0..kc.len]);
         if (kc.len >= 15) if (std.fmt.bufPrintSentinel(&path, "/proc/{d}/cmdline", .{p.pid}, 0)) |cp| {

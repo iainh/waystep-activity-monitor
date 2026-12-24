@@ -59,6 +59,9 @@ pub fn build(b: *std.Build) void {
         },
     });
     const exe = b.addExecutable(.{ .name = "waystep-activity-monitor", .root_module = mod });
+    // So a debug file split off the installed binary, such as Portage's
+    // splitdebug puts under /usr/lib/debug, is found for its crash traces.
+    exe.build_id = .sha1;
     b.installArtifact(exe);
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("data/waystep-activity-monitor.desktop"), .{ .custom = datadir }, "applications/waystep-activity-monitor.desktop").step);
     b.getInstallStep().dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("data/icons"), .install_dir = .{ .custom = datadir }, .install_subdir = "icons" }).step);

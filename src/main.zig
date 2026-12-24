@@ -230,9 +230,10 @@ pub const App = struct {
         }
         const width = app.win.width;
         const height = app.win.height;
-        u.fill(.{ .w = width, .h = height }, u.theme.palette.gray);
         const sh = statusHeight(u);
         const body: Rect = .{ .w = width, .h = height - sh };
+        // The tabs paint all of the body.
+        u.fill(.{ .y = body.h, .w = width, .h = sh }, u.theme.palette.gray);
 
         // While a dialog shows, the window only paints; the dialog has
         // the event.
